@@ -1,0 +1,14 @@
+[project]
+name = "amt-basic-pitch"
+version = "0.1.0"
+description = "basic-pitch (Spotify, Apache-2.0) in its own environment: ONNX on Windows, CoreML on macOS"
+requires-python = "==3.10.*"
+dependencies = [
+    "basic-pitch==0.4.0",
+    "numpy<2",
+    "setuptools<81",
+    "onnxruntime>=1.16; sys_platform == 'win32'",
+]
+
+[tool.uv]
+package = false

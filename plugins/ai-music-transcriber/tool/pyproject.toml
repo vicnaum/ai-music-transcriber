@@ -14,14 +14,31 @@ dependencies = [
     "pillow>=11",
     "fonttools>=4.55",
     "matplotlib>=3.9",
-    "torch==2.13.0",
-    "torchaudio==2.11.0",
     "torchcrepe>=0.0.23",
     "einops",
     "pyyaml",
     "dlchordx",
     "tqdm",
+    "truststore>=0.10",
+    "certifi",
 ]
+
+[project.optional-dependencies]
+# exactly one of these: the launcher picks cu128 when an NVIDIA GPU (nvidia-smi) is present
+cpu = ["torch==2.11.0", "torchaudio==2.11.0"]
+cu128 = ["torch==2.11.0", "torchaudio==2.11.0"]
+
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "cu128" }]]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128", extra = "cu128", marker = "sys_platform != 'darwin'" }]
+torchaudio = [{ index = "pytorch-cu128", extra = "cu128", marker = "sys_platform != 'darwin'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
 
 [build-system]
 requires = ["hatchling"]

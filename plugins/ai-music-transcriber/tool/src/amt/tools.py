@@ -5,6 +5,7 @@ to tested versions. A path set in settings.json ("programs": {"ffmpeg": "..."}) 
 """
 import os
 import shutil
+import ssl
 import subprocess
 import sys
 import urllib.request
@@ -24,8 +25,23 @@ LILYPOND_ZIP = (f"https://gitlab.com/api/v4/projects/lilypond%2Flilypond/package
 FLUIDSYNTH_ZIP = "https://github.com/FluidSynth/fluidsynth/releases/download/v2.6.3/fluidsynth-v2.6.3-win10-x64-cpp11.zip"
 TSUMUGI_COMMIT = "f97690a37ee22d6bad0074bd0723cf6587758002"
 TSUMUGI_ZIP = f"https://github.com/anime-song/tsumugi/archive/{TSUMUGI_COMMIT}.zip"
-TSUMUGI_HF = "https://huggingface.co/anime-song/instrument_agnostic_amt/resolve/main"
+TSUMUGI_HF_REV = "c6ee8a22626cd7185031ee71ce7cea27ec862781"  # pinned Hugging Face revision
+TSUMUGI_HF = f"https://huggingface.co/anime-song/instrument_agnostic_amt/resolve/{TSUMUGI_HF_REV}"
 TSUMUGI_CKPTS = ["best_model.pth", "best_model_other_v1_5.pth", "best_beat_chord_key.pth"]
+# SHA-256 of every download (checked before use; the model files are loaded with torch.load, which can
+# run code, so only these exact files are accepted)
+SHA256 = {
+    "ffmpeg-9.1-essentials_build.zip": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+    "lilypond-2.26.0-mingw-x86_64.zip": "14ddddc233b469ef60d4ffc1c7f35520f15ac6b58e38cab458c60bdcc3af650c",
+    "fluidsynth-v2.6.3-win10-x64-cpp11.zip": "5522023a247de0e7d27c7678733d5abe7a591ef3b5fa400a520b8b50e0ae3791",
+    "best_model.pth": "ef752daf323314b9c36d8f7a41089661734627d3437aefbee211e7d130c3c80d",
+    "best_model_other_v1_5.pth": "e836d5b30a29ad2301726aedb9ae348db927fbb4813359cdfb2e304ba3084501",
+    "best_beat_chord_key.pth": "7a7e138d65bc574dfaa76a8c9a80b59ce867ce9b7fbba0fb4959728a1bdad105",
+    "verovio-toolkit-wasm.js": "1b2087ccc4b9580e248ae432bcd99161185ad5a50b051cb5b697a8fc4cb04a38",
+}
+# GitHub's source archives are not byte-stable over time: the tsumugi source is checked by a hash of
+# its extracted Python files instead (tree_hash below)
+TSUMUGI_TREE_SHA256 = "ee97dd2a2621519078533db023485809a74f7fcfdb5f8be5b84dee8ef282cfc2"
 VEROVIO_JS = "https://www.verovio.org/javascript/5.6.0/verovio-toolkit-wasm.js"
 
 
@@ -130,7 +146,8 @@ def tsumugi_dir():
     o = _override("tsumugi")
     if o:
         return o
-    return _glob_first(BIN / "tsumugi", "tsumugi-*")
+    p = BIN / "tsumugi" / f"tsumugi-{TSUMUGI_COMMIT}"
+    return p if p.exists() else None
 
 
 def verovio_js():
@@ -148,12 +165,23 @@ def require(name):
 
 
 # --- installers --------------------------------------------------------------------------------
-def download(url, dest: Path):
+def _ssl_context():
+    """The OS certificate store (Windows often lacks intermediates for Python's own store)."""
+    try:
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:  # noqa: BLE001
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+
+
+def download(url, dest: Path, name=None):
+    """Download to DEST.part, check its SHA-256 (if pinned) and only then move it to DEST."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     print(f"  downloading {url}")
     req = urllib.request.Request(url, headers={"User-Agent": "ai-music-transcriber-setup"})
-    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as fh:
+    with urllib.request.urlopen(req, timeout=60, context=_ssl_context()) as r, open(tmp, "wb") as fh:
         total = int(r.headers.get("Content-Length") or 0)
         done, last = 0, -1
         while True:
@@ -166,8 +194,47 @@ def download(url, dest: Path):
             if pct // 10 != last // 10:
                 print(f"    {done >> 20} MB" + (f" ({pct}%)" if total else ""), flush=True)
                 last = pct
+    want = SHA256.get(name or dest.name)
+    if want is not None:
+        got = sha256_of(tmp)
+        if got != want:
+            tmp.unlink()
+            raise SystemExit(f"CHECKSUM: {dest.name} is not the expected file (sha256 {got[:16]}…, expected "
+                             f"{want[:16]}…); deleted. Try `amt setup` again; if it repeats, the download source changed.")
     os.replace(tmp, dest)
     return dest
+
+
+def sha256_of(path: Path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify(path: Path, name=None):
+    want = SHA256.get(name or path.name)
+    if want is None:
+        return
+    got = sha256_of(path)
+    if got != want:
+        path.unlink()
+        raise SystemExit(f"CHECKSUM: {path.name} is not the expected file (sha256 {got[:16]}…, expected {want[:16]}…); "
+                         f"deleted. Try `amt setup` again; if it repeats, the download source changed.")
+
+
+def tree_hash(root: Path):
+    """sha256 over the relative paths and contents of every .py file under root (sorted)."""
+    import hashlib
+    h = hashlib.sha256()
+    for f in sorted(p for p in root.rglob("*.py")):
+        h.update(f.relative_to(root).as_posix().encode())
+        h.update(b"\0")
+        h.update(f.read_bytes().replace(b"\r\n", b"\n"))
+        h.update(b"\0")
+    return h.hexdigest()
 
 
 def unzip(zpath: Path, dest: Path):
@@ -176,13 +243,41 @@ def unzip(zpath: Path, dest: Path):
         z.extractall(dest)
 
 
-def install_zip(name, url):
+def install_zip(name, url, check_tree=None):
+    """Download (verified), extract into a staging folder, optionally verify the tree, then publish
+    atomically as BIN/NAME: a half-extracted or unverified copy is never where the locators look."""
+    import shutil as _sh
     root = BIN / name
     z = BIN / "_downloads" / url.rsplit("/", 1)[-1]
-    if not z.exists():
+    if z.exists():
+        verify(z)
+    else:
         download(url, z)
-    unzip(z, root)
+    stage = BIN / "_staging" / name
+    if stage.exists():
+        _sh.rmtree(stage)
+    unzip(z, stage)
+    if check_tree:
+        check_tree(stage)
+    if root.exists():
+        _sh.rmtree(root)
+    _publish_dir(stage, root)
     z.unlink()
+
+
+def _publish_dir(stage, root):
+    """Rename STAGE to ROOT. On Windows an antivirus scanning the new .exe files can block the rename for
+    a while: retry, and in the end copy instead."""
+    import shutil as _sh
+    import time as _t
+    for _ in range(20):
+        try:
+            os.replace(stage, root)
+            return
+        except PermissionError:
+            _t.sleep(1.5)
+    _sh.copytree(stage, root)
+    _sh.rmtree(stage, ignore_errors=True)
 
 
 def run_quiet(cmd, timeout=60):
@@ -243,7 +338,12 @@ def setup(skip_musescore=False):
         if not mscore():
             print("  please install MuseScore 4 from https://musescore.org")
     if not tsumugi_dir():
-        install_zip("tsumugi", TSUMUGI_ZIP)
+        def _tree_ok(stage):
+            tops = list(stage.glob("tsumugi-*"))
+            th = tree_hash(tops[0]) if len(tops) == 1 else "missing"
+            if th != TSUMUGI_TREE_SHA256:
+                raise SystemExit(f"CHECKSUM: the tsumugi source is not the expected version ({th[:16]}…); not installed")
+        install_zip("tsumugi", TSUMUGI_ZIP, check_tree=_tree_ok)
     for c in TSUMUGI_CKPTS:
         dest = MODELS / "tsumugi" / c
         if not dest.exists():

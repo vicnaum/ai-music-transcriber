@@ -9,6 +9,7 @@ It keeps the Python environment, model weights and downloaded programs in a data
 survives plugin updates, forces UTF-8 (Russian Windows), and runs `python -m amt` inside the
 project's locked environment.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -28,6 +29,26 @@ def data_dir() -> Path:
     return base / "ai-music-transcriber"
 
 
+def torch_flavour(data: Path, argv: list) -> str:
+    """'cu128' (NVIDIA GPU) or 'cpu'. Chosen once, saved in settings.json; `--torch X` overrides."""
+    sfile = data / "settings.json"
+    s = json.loads(sfile.read_text(encoding="utf-8")) if sfile.exists() else {}
+    want = None
+    if "--torch" in argv:
+        i = argv.index("--torch")
+        want = argv[i + 1] if i + 1 < len(argv) else "auto"
+    if want is None and s.get("torch"):
+        return s["torch"]
+    if want in ("cpu", "cu128"):
+        flav = want
+    else:
+        smi = shutil.which("nvidia-smi") or (os.name == "nt" and Path(r"C:\Windows\System32\nvidia-smi.exe").exists())
+        flav = "cu128" if (smi and sys.platform != "darwin") else "cpu"
+    s["torch"] = flav
+    sfile.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
+    return flav
+
+
 def main() -> int:
     data = data_dir()
     data.mkdir(parents=True, exist_ok=True)
@@ -44,7 +65,10 @@ def main() -> int:
         "PYTHONIOENCODING": "utf-8",
         "PYTHONUNBUFFERED": "1",
     })
-    cmd = [uv, "run", "--quiet", "--frozen", "--project", str(TOOL), "python", "-m", "amt", *sys.argv[1:]]
+    flav = torch_flavour(data, sys.argv[1:])
+    env["AMT_TORCH"] = flav
+    cmd = [uv, "run", "--quiet", "--frozen", "--extra", flav, "--project", str(TOOL),
+           "python", "-m", "amt", *sys.argv[1:]]
     try:
         return subprocess.run(cmd, env=env).returncode
     except KeyboardInterrupt:
