@@ -1,0 +1,9 @@
+{
+  "name": "ai-music-transcriber",
+  "version": "0.1.0",
+  "description": "Recording -> separated part -> beat grid -> score (MuseScore) -> play-along videos. Talks Russian to the player.",
+  "author": { "name": "vicnaum" },
+  "repository": "https://github.com/vicnaum/ai-music-transcriber",
+  "license": "MIT",
+  "keywords": ["music", "transcription", "accordion", "sheet music", "play-along", "musescore", "lilypond"]
+}

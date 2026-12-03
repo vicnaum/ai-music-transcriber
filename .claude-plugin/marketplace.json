@@ -1,0 +1,12 @@
+{
+  "name": "ai-music-transcriber",
+  "owner": { "name": "vicnaum" },
+  "metadata": { "description": "Audio recording -> sheet music -> play-along videos, for a solo instrument (built for accordion)." },
+  "plugins": [
+    {
+      "name": "ai-music-transcriber",
+      "source": "./plugins/ai-music-transcriber",
+      "description": "Give it a recording with your instrument's part: it separates the part, finds the beat, transcribes a score you can review in MuseScore, and makes play-along videos (minus and plus) for a tablet."
+    }
+  ]
+}
