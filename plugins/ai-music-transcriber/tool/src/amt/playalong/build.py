@@ -4,6 +4,7 @@
   ->  plus audio (from the folder, or synthesized + mixed)  ->  frames + ffmpeg
 """
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -199,11 +200,24 @@ def run(song_dir, bars=None, only=None, still=None, work=None, out=None):
         audio = song.minus if kind == "minus" else plus_audio(ctx, log)
         target = out / f"{name}_{kind}{suffix}.mp4"
         side = target.with_suffix(".timing.json")
-        side.unlink(missing_ok=True)  # until this render succeeds, the video has no timing of its own
+        # the new video and its timing are made beside the old pair and replace it only when both are complete;
+        # a failed render keeps the previous video with its own timing
+        tmp_mp4 = target.with_name(target.stem + ".part.mp4")
+        tmp_side = side.with_name(side.stem + ".part.json")
         t0 = time.time()
-        n = ctx.renderer.encode(audio, target, start, end, fade, log=log)
+        try:
+            n = ctx.renderer.encode(audio, tmp_mp4, start, end, fade, log=log)
+            write_video_timing(song, tmp_side, start)
+            os.replace(tmp_mp4, target)
+            try:
+                os.replace(tmp_side, side)
+            except OSError:
+                side.unlink(missing_ok=True)  # never leave the old timing beside the new video
+                raise
+        finally:
+            tmp_mp4.unlink(missing_ok=True)
+            tmp_side.unlink(missing_ok=True)
         log(f"{kind}: {n} frames ({start:.2f}-{end:.2f} s) -> {target} in {time.time() - t0:.0f} s")
-        write_video_timing(song, side, start)
     log(musescore.summary())
 
 

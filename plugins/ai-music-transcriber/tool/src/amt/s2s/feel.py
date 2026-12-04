@@ -161,21 +161,41 @@ def insert_tempos(src, dst, tempos, grid):
 
 
 def tempo_points(grid, anchors, min_gap=0.25):
-    """(score beat, seconds) points the playback must hit: the measured beat grid at every beat, refined
-    by the note anchors. A beat within a bar of an anchor gives way to the anchors (they carry the
-    player's timing); elsewhere (no matches, before the first or after the last match, long gaps) the
-    grid's own beat times, including tempo changes inside a bar, are followed."""
-    last = grid.bar_start_beat(grid.bars + 1)
-    bar_pts = [(float(b), float(grid.time_of(b))) for b in range(0, last + 1)]
-    abeats = sorted(b for b, _ in anchors)
+    """(score beat, seconds) points the playback must hit: every measured beat of the grid (so tempo
+    changes, also inside a bar, are kept), each nudged by the timing of nearby matched notes. A note's
+    residual = its real time - the grid's time for its written beat; between two anchors less than a
+    bar apart the residual is interpolated, next to a single anchor it fades out over one bar. An anchor
+    that agrees with the grid changes nothing. The score's first beat keeps the grid's time (the
+    playback is placed there)."""
     import bisect
+    last = grid.bar_start_beat(grid.bars + 1)
+    res = {}
+    for b, s in anchors:
+        res.setdefault(float(b), []).append(float(s) - float(grid.time_of(b)))
+    ab = sorted(res)
+    ar = [sum(res[b]) / len(res[b]) for b in ab]
+    win = float(grid.meter)
 
-    def near_anchor(b):
-        i = bisect.bisect_left(abeats, b)
-        return any(0 <= k < len(abeats) and abs(abeats[k] - b) < grid.meter for k in (i - 1, i))
-    cand = sorted([p for p in bar_pts if not near_anchor(p[0])] + [(float(b), float(s)) for b, s in anchors])
-    if cand[0][0] > bar_pts[0][0]:  # the score's first beat always gets the grid's time (the playback starts there)
-        cand.insert(0, bar_pts[0])
+    def nudge(b):
+        if b <= 0 or not ab:
+            return 0.0
+        i = bisect.bisect_left(ab, b)
+        if i < len(ab) and abs(ab[i] - b) < 1e-9:
+            return ar[i]
+        lo, hi = i - 1, i
+        has_lo = lo >= 0 and b - ab[lo] < win
+        has_hi = hi < len(ab) and ab[hi] - b < win
+        if has_lo and has_hi:
+            w = (b - ab[lo]) / (ab[hi] - ab[lo])
+            return ar[lo] + w * (ar[hi] - ar[lo])
+        if has_lo:
+            return ar[lo] * (1 - (b - ab[lo]) / win)
+        if has_hi:
+            return ar[hi] * (1 - (ab[hi] - b) / win)
+        return 0.0
+    cand = [(float(b), float(grid.time_of(b)) + nudge(float(b))) for b in range(0, last + 1)]
+    cand += [(b, float(grid.time_of(b)) + r) for b, r in zip(ab, ar) if 0 < b < last and abs(b - round(b)) > 1e-9]
+    cand.sort()
     pts = []
     for b, s in cand:
         if pts and (b - pts[-1][0] < min_gap or s <= pts[-1][1]):

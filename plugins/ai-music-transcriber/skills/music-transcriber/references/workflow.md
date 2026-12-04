@@ -134,6 +134,10 @@ do not compute it from the grid by hand. `AMT tool bars SONG A B` prints what wa
   it was not compiled (`tool check`, `tool render` and `import` all use this check). Ask the transcriber to
   remove that code; ordinary notation, overrides and markup are fine. This is a guard, not a sandbox.
 - **PLUS_STALE**: the plus track is older than the score/backing/grid: `AMT plus SONG`, then `AMT video SONG`.
+- **GRID_CHANGED**: the grid was changed after the score was imported (each import records the grid it was
+  built for): `AMT import SONG`, then `plus` and `video`.
+- **SCORE_IN_USE / STEMS_IN_USE**: a file is open in another program (MuseScore, a player, a PDF viewer);
+  nothing was replaced. Close it and run the command again.
 - **MVSEP_LIMIT**: the file is over the free plan's 10 minutes / 100 MB: a premium MVSep account, the user's
   own stems or minus (step 1), or a shorter recording.
 - **NO_MELODY**: no detector found a melody in the part (silent, rhythm-only or a poor separation): listen

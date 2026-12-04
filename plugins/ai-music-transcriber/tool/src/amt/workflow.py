@@ -219,11 +219,54 @@ def cmd_token(a):
     return 0 if ok else 1
 
 
+STEM_FILES = ("part.flac", "backing.flac", "part.mp3", "backing.mp3")
+
+
+def _recover_stems(stems):
+    """A publish interrupted midway leaves the previous set in stems/_previous: put it back."""
+    prev = stems / "_previous"
+    if not prev.exists():
+        return
+    for f in STEM_FILES:
+        if (prev / f).exists():
+            os.replace(prev / f, stems / f)
+    shutil.rmtree(prev, ignore_errors=True)
+    print("restored the previous stems (an earlier change was interrupted)")
+
+
+def _publish_stems(stems, stage, names):
+    """Replace the live set of files by the staged set as one unit: the live files are moved to
+    stems/_previous first; if any move fails, everything is moved back (the old set stays complete)."""
+    _recover_stems(stems)
+    prev = stems / "_previous"
+    prev.mkdir()
+    moved, placed = [], []
+    try:
+        for f in names:
+            if (stems / f).exists():
+                os.replace(stems / f, prev / f)
+                moved.append(f)
+        for f in names:
+            os.replace(stage / f, stems / f)
+            placed.append(f)
+    except OSError as e:
+        for f in placed:
+            os.replace(stems / f, stage / f)
+        for f in moved:
+            os.replace(prev / f, stems / f)
+        shutil.rmtree(prev, ignore_errors=True)
+        raise SystemExit(f"STEMS_IN_USE: could not replace the stems ({type(e).__name__}); the previous stems are "
+                         "kept. Close any program using them and try again")
+    shutil.rmtree(prev, ignore_errors=True)
+    shutil.rmtree(stage, ignore_errors=True)
+
+
 def cmd_separate(a):
     folder = song_path(a.song)
     cfg = read_cfg(folder)
     stems = folder / "stems"
     stems.mkdir(exist_ok=True)
+    _recover_stems(stems)
     if a.part:  # already separated elsewhere: take those files
         for src, name in ((a.part, "part"), (a.backing, "backing")):
             if not src:
@@ -240,13 +283,12 @@ def cmd_separate(a):
         for src, name in ((a.part, "part"), (a.backing, "backing")):
             engines.run([tools.require("ffmpeg"), "-v", "error", "-y", "-i", src, "-map", "0:a:0", "-map_metadata", "-1",
                          "-ac", "2", "-ar", "44100", "-sample_fmt", "s32", stage / (name + ".flac")])
+        for name in ("part", "backing"):  # the listening copies are staged too
+            engines.run([tools.require("ffmpeg"), "-v", "error", "-y", "-i", stage / (name + ".flac"), "-b:a", "192k",
+                         stage / (name + ".mp3")])
+        _publish_stems(stems, stage, STEM_FILES)
         for name in ("part", "backing"):
-            os.replace(stage / (name + ".flac"), stems / (name + ".flac"))
             cfg["stem" if name == "part" else "backing"] = rel(folder, stems / (name + ".flac"))
-        shutil.rmtree(stage, ignore_errors=True)
-        for name in ("part", "backing"):  # fresh listening copies
-            engines.run([tools.require("ffmpeg"), "-v", "error", "-y", "-i", stems / (name + ".flac"), "-b:a", "192k",
-                         stems / (name + ".mp3")])
         write_cfg(folder, cfg)
         print(f"using the given stems: {cfg['stem']}, {cfg['backing']}")
         return 0
@@ -442,20 +484,35 @@ def cmd_grid(a):
         if a.pickup is None and "pickup_beats" in prev:
             a.pickup = prev["pickup_beats"]
             kept.append(f"pickup {a.pickup}")
-        same_tempo = a.bpm is None or (prev.get("bpm") and abs(float(a.bpm) - float(prev["bpm"])) < 1e-6)
-        if a.bars is None and prev.get("bars") and same_tempo and a.meter == prev.get("meter"):
-            a.bars = prev["bars"]  # a tempo or meter change changes the count; a moved bar 1 does not
-            kept.append(f"{a.bars} bars")
         if kept:
             report.append("kept from the previous grid: " + ", ".join(kept) + " (give --meter / --pickup / --bars "
                           "to change them, or --redetect to detect everything afresh)")
+    inherit = prev.get("bars") if prev and not getattr(a, "redetect", False) and a.bars is None else None
+
+    def choose_bars(computed, bpm_eff, meter_eff):
+        """--bars, else the previous grid's count if the tempo and meter that came out are the same as
+        before (a moved bar 1 keeps the count), else the newly computed count."""
+        if a.bars:
+            return a.bars
+        if inherit:
+            pb = prev.get("bpm")
+            same = meter_eff == prev.get("meter") and (
+                (pb is None and bpm_eff is None)
+                or (pb is not None and bpm_eff is not None and abs(float(pb) - float(bpm_eff)) < 0.01))
+            if same:
+                report.append(f"kept the previous grid's {inherit} bars (same tempo and meter; --bars to change)")
+                return inherit
+            report.append(f"the tempo or meter differs from the previous grid ({pb or 'moving'} bpm, "
+                          f"{prev.get('meter')}/4 -> {bpm_eff or 'moving'} bpm, {meter_eff}/4): "
+                          f"bar count recomputed: {computed} (was {inherit})")
+        return computed
     if a.bpm and a.bar1 is not None:  # manual grid
-        grid_cfg = {"bpm": a.bpm, "bar1": a.bar1, "meter": a.meter or 4, "pickup_beats": a.pickup or 0,
-                    "bars": a.bars or 0}
-        if not grid_cfg["bars"]:  # up to the last clear attack (the final chord), like the automatic grid
-            last = _last_onset(folder / cfg["plus"]) or probe(folder / cfg["backing"])["duration"]
-            bar_len = 60 / a.bpm * grid_cfg["meter"]
-            grid_cfg["bars"] = max(1, int(math.floor((last - a.bar1) / bar_len + 0.1)) + 1)
+        meter_m = a.meter or 4
+        # up to the last clear attack (the final chord), like the automatic grid
+        last = _last_onset(folder / cfg["plus"]) or probe(folder / cfg["backing"])["duration"]
+        computed = max(1, int(math.floor((last - a.bar1) / (60 / a.bpm * meter_m) + 0.1)) + 1)
+        grid_cfg = {"bpm": a.bpm, "bar1": a.bar1, "meter": meter_m, "pickup_beats": a.pickup or 0,
+                    "bars": choose_bars(computed, a.bpm, meter_m)}
         report.append("grid given by hand")
     else:
         j = _backing_beats(folder, cfg)
@@ -528,7 +585,7 @@ def cmd_grid(a):
         if steady:
             b1 = round(float(bar1), 3)
             last = _last_onset(folder / cfg["plus"]) or mus1
-            nbars = a.bars or int(math.floor((last - b1) / bar_len + 0.1)) + 1
+            nbars = choose_bars(int(math.floor((last - b1) / bar_len + 0.1)) + 1, round(bpm, 3), meter)
             grid_cfg = {"bpm": round(bpm, 3), "bar1": b1, "meter": meter, "pickup_beats": pickup, "bars": nbars}
             report.append("tempo is steady: constant-tempo grid")
         else:
@@ -549,7 +606,7 @@ def cmd_grid(a):
             if abs(btf[pickup] - beats[i1]) > 1e-6:  # bar 1 must stay on the chosen downbeat
                 raise SystemExit("internal error: the moving-tempo grid moved bar 1; give the grid by hand")
             (gdir / "beats.txt").write_text("\n".join(f"{x:.4f}" for x in btf) + "\n", encoding="utf-8")
-            nbars = a.bars or int((len(btf) - pickup) // meter)
+            nbars = choose_bars(int((len(btf) - pickup) // meter), None, meter)
             grid_cfg = {"beats_file": "grid/beats.txt", "meter": meter, "pickup_beats": pickup, "bars": nbars}
             report.append("WARNING: the tempo moves (rubato / tempo changes): the grid follows the measured beats "
                           "(grid/beats.txt). Check the click track carefully.")
@@ -782,11 +839,13 @@ def render_brief(folder, cfg, grid, refs, trusted=None):
 # --- import the transcriber's LilyPond ----------------------------------------------------------
 def cmd_import(a):
     folder = song_path(a.song)
-    from .s2s.grid import load_song
-    cfg, grid = load_song(folder)
+    _recover_score(folder)
+    from .s2s.grid import load_config, load_song
+    load_song(folder)  # (a grid is needed)
     ly = Path(a.ly) if a.ly else _latest_ly(folder)
-    # Everything is built in score.staging/ and published as one revision (score/revision.json) at the end:
-    # an interrupted import leaves the previous score folder, and its plus track, as they were.
+    # Everything is built in score.staging/ and published as one revision (score/revision.json) at the end,
+    # together with the grid it was made for: an interrupted import leaves the previous score folder, the
+    # live grid and the plus track as they were.
     stage = folder / "score.staging"
     if stage.exists():
         shutil.rmtree(stage)
@@ -795,40 +854,56 @@ def cmd_import(a):
         engines.lilypond(ly, stage, formats=("pdf",))
     except RuntimeError as e:
         raise SystemExit(f"LilyPond could not compile {ly.name}:\n{str(e)[-1500:]}")
-    saved = _grid_backup(folder)
-    published = False
+    new_grid, new_beats, note = _pickup_grid(folder, ly)
+    # a staged copy of song.json (absolute paths, the new grid) that every import stage reads
+    scfg = load_config(folder)
+    scfg = {k: v for k, v in scfg.items() if not k.startswith("_")}
+    scfg["grid"] = dict(new_grid)
+    if new_beats is not None:
+        (stage / "_beats.txt").write_text(_beats_text(new_beats), encoding="utf-8")
+        scfg["grid"]["beats_file"] = str(stage / "_beats.txt")
+    elif "beats_file" in new_grid:
+        scfg["grid"]["beats_file"] = str(folder / new_grid["beats_file"])
+    staged_song = stage / "_song.json"
+    staged_song.write_text(json.dumps(scfg, ensure_ascii=False), encoding="utf-8")
+    cfg, grid = load_song(staged_song)
+    import sys as _s
+    from .s2s import lyimport
+    argv = _s.argv
+    _s.argv = ["lyimport", str(staged_song), str(ly), str(stage)]
     try:
-        _sync_pickup(folder, ly)
-        cfg, grid = load_song(folder)
-        import sys as _s
-        from .s2s import lyimport
-        argv = _s.argv
-        _s.argv = ["lyimport", str(folder), str(ly), str(stage)]
-        try:
-            lyimport.main()
-        finally:
-            _s.argv = argv
-        chords = folder / "chords" / "bars.json"
-        ch = json.loads(chords.read_text(encoding="utf-8")) if chords.exists() else None
-        from .s2s.notation import txt_to_musicxml
-        txt_to_musicxml(stage / "score.txt", stage / "score.musicxml", cfg, grid, chords=ch)
-        from .s2s import feel
-        _s.argv = ["feel", str(folder), str(stage / "score.musicxml"), str(stage / "score_with_feel.musicxml")]
-        try:
-            feel.main()
-        finally:
-            _s.argv = argv
-        # (LilyPond's own PDF of the transcriber's file was written by the compile check above)
-        ms_error = _musescore_files(folder, stage, cfg)
-        from .fp import content_id
-        rev = {"id": content_id(stage / "score_with_feel.musicxml").split(":")[1][:16] + f"-{int(time.time())}",
-               "ly": ly.name, "musescore_files": ms_error is None}
-        (stage / "revision.json").write_text(json.dumps(rev), encoding="utf-8")
-        _publish_score(folder, stage)
-        published = True
+        lyimport.main()
     finally:
-        if not published:
-            _grid_restore(folder, saved)
+        _s.argv = argv
+    chords = folder / "chords" / "bars.json"
+    ch = json.loads(chords.read_text(encoding="utf-8")) if chords.exists() else None
+    from .s2s.notation import txt_to_musicxml
+    txt_to_musicxml(stage / "score.txt", stage / "score.musicxml", cfg, grid, chords=ch)
+    from .s2s import feel
+    _s.argv = ["feel", str(staged_song), str(stage / "score.musicxml"), str(stage / "score_with_feel.musicxml")]
+    try:
+        feel.main()
+    finally:
+        _s.argv = argv
+    # (LilyPond's own PDF of the transcriber's file was written by the compile check above)
+    ms_error = _musescore_files(folder, stage, cfg)
+    from .fp import content_id
+    beats_now = new_beats if new_beats is not None else _grid_beats(folder, new_grid)
+    rev = {"id": content_id(stage / "score_with_feel.musicxml").split(":")[1][:16] + f"-{int(time.time())}",
+           "ly": ly.name, "musescore_files": ms_error is None, "grid": grid_identity(new_grid, beats_now)}
+    staged_song.unlink()
+    (stage / "_beats.txt").unlink(missing_ok=True)
+    (stage / "revision.json").write_text(json.dumps(rev), encoding="utf-8")
+    _publish_score(folder, stage)
+    # the live grid follows only now that the score built for it is in place
+    if new_beats is not None:
+        (folder / new_grid["beats_file"]).write_text(_beats_text(new_beats), encoding="utf-8")
+    live = read_cfg(folder)
+    if live.get("grid") != new_grid:
+        live["grid"] = new_grid
+        write_cfg(folder, live)
+    if note:
+        print(note)
     if ms_error:
         raise SystemExit(ms_error)
     print(f"score: score/ (revision {rev['id']}; score.mscz = for MuseScore; score_with_feel.mscz plays with "
@@ -836,35 +911,75 @@ def cmd_import(a):
     return 0
 
 
-def _grid_backup(folder):
-    cfg = read_cfg(folder)
-    bf = cfg.get("grid", {}).get("beats_file")
-    files = [folder / "song.json"] + ([folder / bf] if bf else [])
-    return {f: f.read_bytes() for f in files if f.exists()}
+def _beats_text(bt):
+    return "\n".join(f"{x:.4f}" for x in bt) + "\n"
 
 
-def _grid_restore(folder, saved):
-    for f, data in saved.items():
-        f.write_bytes(data)
+def _grid_beats(folder, g):
+    if "beats_file" not in g or not (folder / g["beats_file"]).exists():
+        return None
+    return [float(x) for x in (folder / g["beats_file"]).read_text(encoding="utf-8").split()]
+
+
+def grid_identity(g, beats=None):
+    """What a score was built for: the grid's numbers and (moving tempo) a hash of its measured beats."""
+    import hashlib
+    ident = {k: g.get(k) for k in ("bpm", "bar1", "meter", "pickup_beats", "bars")}
+    if beats is not None:
+        ident["beats"] = hashlib.sha1(_beats_text([round(float(x), 4) for x in beats]).encode()).hexdigest()
+    return ident
+
+
+def live_grid_identity(folder):
+    g = read_cfg(folder).get("grid", {})
+    return grid_identity(g, _grid_beats(folder, g))
+
+
+def revision_grid(folder):
+    try:
+        return json.loads((folder / "score" / "revision.json").read_text(encoding="utf-8")).get("grid")
+    except (OSError, ValueError):
+        return None
+
+
+def require_score_matches_grid(folder):
+    """The score must have been imported for the grid the song has now."""
+    rg = revision_grid(folder)
+    if rg is not None and rg != live_grid_identity(folder):
+        raise SystemExit("GRID_CHANGED: the beat grid changed after the score was imported: run `amt import SONG` "
+                         "again first (then `amt plus SONG` and `amt video SONG`)")
+
+
+def _recover_score(folder):
+    """An import interrupted between its two renames leaves score.old/ without score/: put it back."""
+    live, old = folder / "score", folder / "score.old"
+    if old.exists() and not live.exists():
+        os.replace(old, live)
+        print("restored the previous score folder (an earlier import was interrupted)")
 
 
 def _publish_score(folder, stage):
-    """score.staging/ -> score/ (the old one set aside first, then deleted)."""
+    """score.staging/ -> score/. The old score/ is moved to score.old/ and deleted only once the new
+    score/ is in place; on failure it is moved back."""
     import time as _t
     live, old = folder / "score", folder / "score.old"
-    if old.exists():
-        shutil.rmtree(old, ignore_errors=True)
+    _recover_score(folder)
+    if old.exists():  # a leftover from a finished publish (score/ exists, see above): safe to drop
+        shutil.rmtree(old)
+    err = None
     for _ in range(10):
         try:
             if live.exists():
                 os.replace(live, old)
             os.replace(stage, live)
+            err = None
             break
-        except PermissionError:  # Windows: a file in score/ is open in another program
+        except OSError as e:  # Windows: a file in score/ is open in another program
+            err = e
+            if old.exists() and not live.exists():
+                os.replace(old, live)
             _t.sleep(1.0)
-    else:
-        if old.exists() and not live.exists():
-            os.replace(old, live)
+    if err is not None:
         raise SystemExit("SCORE_IN_USE: a file in the score folder is open in another program (MuseScore, a PDF "
                          "viewer?): close it and run `amt import` again")
     shutil.rmtree(old, ignore_errors=True)
@@ -877,8 +992,9 @@ def score_revision(folder):
         return None
 
 
-def _sync_pickup(folder, ly):
-    """If the transcriber wrote a different pickup (\\partial) than the grid has, follow the score."""
+def _pickup_grid(folder, ly):
+    """If the transcriber wrote a different pickup (\\partial) than the grid has, the grid follows the score:
+    -> (grid config, new beat list or None, message or None). Nothing is written here."""
     txt = Path(ly).read_text(encoding="utf-8", errors="replace")
     txt = re.sub(r"%.*", "", txt)
     m = re.search(r"\\partial\s+(\d+)(\.?)(?:\s*\*\s*(\d+)(?:/(\d+))?)?", txt)
@@ -889,23 +1005,20 @@ def _sync_pickup(folder, ly):
         raise SystemExit(f"PICKUP: the score's pickup (\\partial) is {beats:g} beats; only whole beats are supported. "
                          "Write the pickup as whole beats (rests first), e.g. \\partial 4 with an 8th rest and an 8th note.")
     want = int(round(beats))
-    cfg = read_cfg(folder)
-    g = cfg["grid"]
+    g = dict(read_cfg(folder)["grid"])
     have = g.get("pickup_beats", 0)
     if want == have:
-        return
+        return g, None, None
+    bt = None
     if "beats_file" in g:
-        bf = folder / g["beats_file"]
-        bt = [float(x) for x in bf.read_text(encoding="utf-8").split()]
+        bt = _grid_beats(folder, g)
         d = bt[1] - bt[0]
         if want > have:
             bt = [bt[0] - d * k for k in range(want - have, 0, -1)] + bt
         else:
             bt = bt[have - want:]
-        bf.write_text("\n".join(f"{x:.4f}" for x in bt) + "\n", encoding="utf-8")
     g["pickup_beats"] = want
-    write_cfg(folder, cfg)
-    print(f"the score has a {want}-beat pickup (the grid had {have}): grid updated")
+    return g, bt, f"the score has a {want}-beat pickup (the grid had {have}): grid updated"
 
 
 def _latest_ly(folder):
@@ -956,6 +1069,7 @@ def cmd_plus(a):
         raise SystemExit("import the score first (amt import)")
     if score_revision(folder) is None:
         raise SystemExit("the score folder was made by an older version: run `amt import SONG` again first")
+    require_score_matches_grid(folder)
     vd = folder / "video"
     vd.mkdir(exist_ok=True)
     plus, stamp = vd / "plus.mp3", vd / "plus.json"
@@ -1048,6 +1162,7 @@ def cmd_video(a):
     spec = ",".join(f"{secs.get(str(b), 'Song')}:{b}-{(starts[i + 1] - 1) if i + 1 < len(starts) else grid.bars}"
                     for i, b in enumerate(starts) if b <= grid.bars)
     plus = vd / "plus.mp3"
+    require_score_matches_grid(folder)
     use_plus = plus_fresh(folder)
     if plus.exists() and not use_plus and a.only != "minus":
         raise SystemExit("PLUS_STALE: the plus track was made from an older score, backing or grid (or its run was "

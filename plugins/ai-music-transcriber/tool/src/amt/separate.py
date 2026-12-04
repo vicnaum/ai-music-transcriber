@@ -144,6 +144,12 @@ def _premium(tok, minutes=0.0):
     return left >= minutes
 
 
+def credits_needed(secs, multiplier=1):
+    """MVSep's charge for one job (mvsep.com/en/credits): standard models (multiplier 1, every model used
+    here) count only full minutes, times the model multiplier, minimum 1 credit per job."""
+    return max(1, int(secs // 60) * multiplier)
+
+
 def _check_free_limits(tok, audio: Path):
     """Before an upload: a free account takes at most FREE_MAX_SECONDS and FREE_MAX_MB per file."""
     mb = audio.stat().st_size / (1 << 20)
@@ -153,7 +159,7 @@ def _check_free_limits(tok, audio: Path):
         secs = 0.0
     if secs <= FREE_MAX_SECONDS and mb <= FREE_MAX_MB:
         return
-    if _premium(tok, secs / 60) is not False:  # premium with minutes left, or unknown: let MVSep decide
+    if _premium(tok, credits_needed(secs)) is not False:  # premium with credits left, or unknown: MVSep decides
         return
     raise SystemExit(f"MVSEP_LIMIT: this upload is {secs / 60:.1f} min and {mb:.0f} MB; MVSep's free plan accepts at "
                      f"most {FREE_MAX_SECONDS // 60} min and {FREE_MAX_MB} MB per file, and this account has no "
