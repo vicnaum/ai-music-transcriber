@@ -34,8 +34,14 @@ Any format ffmpeg reads works (WAV, FLAC, MP3, AAC/M4A, ...).
   `--part/--backing`; or the minus route above.
 
 ## 2. grid
-`AMT grid SONG` transcribes the backing with tsumugi, runs tsumugi's beat/downbeat/meter/chord/key model
-on that, and writes `song.json → grid`:
+`AMT grid SONG` finds the beats, downbeats and meter in the backing audio with tempo-map (the Beat This
+model, structured decoder; about 10–20 s for a 4-minute song on a CPU). It also transcribes the backing
+with tsumugi and runs tsumugi's beat/meter/chord/key model on that (chords and key come from it, a few
+minutes on a CPU, cached for `chords`). If the two disagree on the tempo (more than 4 %) or the meter, the
+report says "WARNING: the two beat detectors disagree": ask the user to check the click track very
+carefully. Beats missing inside a break or stop are filled in evenly, so the bars keep counting. If
+tempo-map cannot run (not installed yet: `AMT setup`), the grid uses tsumugi's beats and says so.
+It writes `song.json → grid`:
 - steady tempo: `{"bpm", "bar1" (s), "meter", "pickup_beats", "bars"}`
 - moving tempo: `{"beats_file": "grid/beats.txt", "meter", "pickup_beats", "bars"}` (one beat time per line)
 It also sets `key` (music21 name: lower case = minor, `b-` = B♭ minor) and writes `grid/report.txt` and
@@ -45,6 +51,8 @@ Fixes after their ear check:
 - twice too fast or slow: `--bpm <half or double>`
 - the bar starts on the wrong beat: move `--bar1` by whole beats (60/bpm seconds)
 - the part starts before bar 1 (an upbeat): `--pickup <beats>`
+- the backing starts with a count-in: the grid counts the count-in bars as bars 1, 2…; to start at the
+  music, `--bar1 <seconds of the first real downbeat>`
 - a manual grid needs `--bpm` and `--bar1` together (`--bars` if the automatic count, up to the last
   clear attack, is wrong).
 A re-run or correction keeps the meter, pickup and bar count of the previous grid (the bar count only if

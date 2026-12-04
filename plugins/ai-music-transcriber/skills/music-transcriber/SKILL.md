@@ -45,7 +45,7 @@ Everything is one command line tool, `amt`. Run it exactly like this (call this 
    `& "$HOME\.local\bin\uv.exe" ...` (find it with `where.exe uv`). If even that fails, ask the user to
    restart Claude Code (`/exit`, then `claude --continue`).
 2. `AMT setup` (background; downloads about 2 GB the first time: Python packages, ffmpeg, LilyPond,
-   FluidSynth, the tsumugi models; installs MuseScore 4 with winget if missing). It ends with ALL OK or
+   FluidSynth, the tsumugi models, tempo-map with the Beat This model; installs MuseScore 4 with winget if missing). It ends with ALL OK or
    a list of what is missing. It picks the NVIDIA GPU build automatically when the computer has one.
 3. `AMT selftest` (a 10-second synthetic song through every program; prints the timings). Tell the user in
    one sentence that everything is installed.
@@ -90,6 +90,10 @@ do when something looks wrong). In short:
    - **meter**: 2/4, 3/4 (waltz), 4/4, 5/4, 6/4 all work. If a waltz came out as 6/4 or the bars sound
      twice too long/short, fix it with `--meter` (see workflow.md).
    - "the tempo moves": the grid follows the measured beats; ask the user to check the click track carefully.
+   - "the two beat detectors disagree" (tempo or meter): the beats come from tempo-map, but tsumugi heard it
+     differently; ask the user to check the click track very carefully, all the way through.
+   - The backing starts with a count-in (clicks before the music): the grid counts those bars too; if the
+     user wants bar 1 where the music starts, re-run with `--bar1 <seconds>`.
    - **Checkpoint 1 (by ear):** send the user `grid/click_check.mp3`: «Послушайте начало и пару мест в
      середине: щелчки должны идти точно в долю, высокий щелчок — на первую долю каждого такта. Всё
      совпадает?» If not, ask what is off (late/early, twice too fast/slow, the bar starts elsewhere)

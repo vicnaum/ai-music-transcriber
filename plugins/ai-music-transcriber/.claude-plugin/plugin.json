@@ -1,6 +1,6 @@
 {
   "name": "ai-music-transcriber",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Recording -> separated part -> beat grid -> score (MuseScore) -> play-along videos.",
   "author": { "name": "vicnaum" },
   "repository": "https://github.com/vicnaum/ai-music-transcriber",

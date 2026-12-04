@@ -3,7 +3,7 @@
     song.json          title, instrument, key, beat grid, paths (relative to the folder)
     input/             the recording as given ("plus": the player's part is in it)
     stems/             part.flac + backing.flac (separated), mp3 copies to listen to
-    grid/              beats from the backing, click-track check, report
+    grid/              beats from the backing (tempo-map), click-track check, report
     chords/            the backing transcribed, chords per bar
     work/              detector caches (CREPE, tsumugi, basic-pitch, CQT, notes.json)
     draft/auto/        the automatic score (stem2score)
@@ -416,7 +416,7 @@ def _backing_beats(folder, cfg):
     srcf = cdir / "source.json"
     old = json.loads(srcf.read_text(encoding="utf-8")).get("fp") if srcf.exists() else None
     if old is not None and old != fp:  # a new backing: its beats and chords must be found again
-        for f in (wav, mid, js, cdir / "bars.json"):
+        for f in (wav, mid, js, cdir / "bars.json", cdir / "tempo_map.json"):
             f.unlink(missing_ok=True)
         print("the backing changed since the last run: beats and chords are computed again")
     srcf.write_text(json.dumps({"fp": fp}), encoding="utf-8")
@@ -432,6 +432,104 @@ def _backing_beats(folder, cfg):
         engines.tsumugi_beats(mid, cdir / "backing_beats.part.json", log=cdir / "beats.log")
         (cdir / "backing_beats.part.json").replace(js)
     return json.loads(js.read_text(encoding="utf-8"))
+
+
+TEMPO_MAP_DECODER = "structured"  # tempo-map decoder (direct / structured / adaptive): the best grid in our tests
+TEMPO_MAP_MODE = "dense"
+
+
+def _tempo_map_beats(folder, cfg):
+    """Beats, downbeats and meter straight from the backing audio: tempo-map (Beat This small0, CPU).
+    Run after _backing_beats (which converts the backing and drops stale results)."""
+    cdir = folder / "chords"
+    js = cdir / "tempo_map.json"
+    if js.exists():  # made with another decoder (an older version of this tool): compute again
+        an = json.loads(js.read_text(encoding="utf-8")).get("analysis") or {}
+        if an.get("decoder") != TEMPO_MAP_DECODER:
+            js.unlink()
+    if not js.exists():
+        print(f"beats, downbeats and meter from the backing audio (tempo-map, Beat This, {TEMPO_MAP_DECODER} "
+              "decoder)…", flush=True)
+        engines.tempo_map(cdir / "backing44.wav", cdir / "tempo_map.part.json", decoder=TEMPO_MAP_DECODER,
+                          mode=TEMPO_MAP_MODE, log=cdir / "tempo_map.log")
+        (cdir / "tempo_map.part.json").replace(js)
+    t = json.loads(js.read_text(encoding="utf-8"))
+    beats = [b["time"] for b in t.get("beats", [])]
+    downs = [b["time"] for b in t.get("beats", []) if b.get("downbeat")]
+    # meter: beats per bar, weighted by how long each meter lasts
+    mc = t.get("meter_changes") or []
+    end = beats[-1] if beats else 0.0
+    w = {}
+    for i, m in enumerate(mc):
+        stop = mc[i + 1]["time"] if i + 1 < len(mc) else end
+        w[m["beats_per_bar"]] = w.get(m["beats_per_bar"], 0.0) + max(0.0, stop - m["time"])
+    if not w and len(downs) >= 2:  # no meter given: the beat count between downbeats
+        bt = np.array(beats)
+        counts = [int(((bt >= a - 1e-6) & (bt < b - 1e-6)).sum()) for a, b in zip(downs, downs[1:])]
+        for c in counts:
+            w[c] = w.get(c, 0.0) + 1
+    meter = max(w, key=w.get) if w else None
+    return {"beats": beats, "downbeats": downs, "meter": meter, "meter_weights": w}
+
+
+def fill_gaps(beats):
+    """Beats missing inside the list (a break, a stop, a quiet bar) put back, evenly spaced: a gap of about
+    n local beat lengths gets n - 1 beats, so the bars keep counting through it."""
+    bt = np.asarray(beats, float)
+    if len(bt) < 4:
+        return bt
+    ib = np.diff(bt)
+    out = [bt[0]]
+    for i, d in enumerate(ib):
+        near = np.r_[ib[max(0, i - 8):i], ib[i + 1:i + 9]]
+        local = float(np.median(near)) if len(near) else d
+        n = int(round(d / local)) if local > 0 else 1
+        if n >= 2:
+            out += list(bt[i] + d * np.arange(1, n) / n)
+        out.append(bt[i + 1])
+    return np.array(out)
+
+
+def _line_fit(beats, lo=None, hi=None):
+    """A robust straight line through beat times (each beat's index counted step by step).
+    Returns slope (s/beat), intercept, residuals, inlier mask and the beats used."""
+    bt = np.asarray(beats, float)
+    if lo is not None:
+        sel = bt[(bt >= lo) & (bt <= hi)]
+        bt = sel if len(sel) >= 8 else bt
+    beat0 = float(np.median(np.diff(bt)))
+    k = np.r_[0, np.cumsum(np.maximum(1, np.round(np.diff(bt) / beat0)).astype(int))]
+    m = np.ones(len(k), bool)
+    for _ in range(8):
+        slope, icpt = np.polyfit(k[m], bt[m], 1)
+        resid = bt - (slope * k + icpt)
+        new = np.abs(resid) < max(0.05, 3 * np.std(resid[m]))
+        if (new == m).all() or new.sum() < 8:
+            break
+        m = new
+    return float(slope), float(icpt), resid, m, bt
+
+
+def cross_check(tm_beats, tm_meter, tsu_beats, tsu_meter, lo, hi):
+    """Warnings when tempo-map and tsumugi disagree on the tempo (median beat length over the music, more
+    than 4 %) or the meter. Either disagreeing means one of them is wrong somewhere: the user must check
+    the click track carefully."""
+    out = []
+
+    def med(b):
+        b = np.asarray(b, float)
+        b = b[(b >= lo) & (b <= hi)] if ((b >= lo) & (b <= hi)).sum() >= 8 else b
+        return float(np.median(np.diff(b))) if len(b) >= 3 else None
+    a, b = med(tm_beats), med(tsu_beats)
+    if a and b and abs(a / b - 1) > 0.04:
+        out.append(f"WARNING: the two beat detectors disagree on the tempo: tempo-map {60 / a:.1f} bpm, tsumugi "
+                   f"{60 / b:.1f} bpm. Ask the user to check the click track very carefully (twice too fast or "
+                   "slow? clicks drifting off the beat?).")
+    if tm_meter and tsu_meter and int(tm_meter) != int(tsu_meter):
+        out.append(f"WARNING: the two beat detectors disagree on the meter: tempo-map {tm_meter}/4, tsumugi "
+                   f"{tsu_meter}/4. Ask the user to check the click track very carefully (does the high click fall "
+                   "on every bar line, or every other one?).")
+    return out
 
 
 def click_track(folder, cfg, grid, out, which="plus", gain_db=-4.0):
@@ -515,28 +613,33 @@ def cmd_grid(a):
                     "bars": choose_bars(computed, a.bpm, meter_m)}
         report.append("grid given by hand")
     else:
-        j = _backing_beats(folder, cfg)
-        beats = np.array(j.get("beats", []))
-        downs = np.array(j.get("downbeats", []))
+        j = _backing_beats(folder, cfg)  # tsumugi: chords and key, and a second opinion on tempo and meter
+        tsu_meter_s, tsu_votes = _meter_vote(j.get("meters"))
+        tsu_num = tsu_meter_s.partition("/")[0]
+        try:
+            tm = _tempo_map_beats(folder, cfg)
+            why = "found too few beats in the backing"
+        except (Exception, SystemExit) as e:  # noqa: BLE001  (e.g. not installed yet: an update without setup)
+            tm, why = None, f"did not run ({str(e).strip().splitlines()[0][:160] if str(e).strip() else type(e).__name__})"
+        beats = np.array(tm["beats"] if tm else [])
+        downs = np.array(tm["downbeats"] if tm else [])
+        source = f"tempo-map ({TEMPO_MAP_DECODER})"
+        if len(beats) < 8 or len(downs) < 2:  # tempo-map gave nothing usable: tsumugi's beats instead
+            report.append(f"WARNING: tempo-map {why}; using tsumugi's beats instead (less accurate; `amt setup` "
+                          "installs tempo-map). Check the click track carefully.")
+            beats, downs, tm = np.array(j.get("beats", [])), np.array(j.get("downbeats", [])), None
+            source = "tsumugi"
+        n0 = len(beats)
+        beats = fill_gaps(beats)
+        if len(beats) > n0:
+            report.append(f"{len(beats) - n0} beats missing in gaps (breaks, stops) were filled in, evenly spaced")
         if len(beats) < 8 or len(downs) < 2:
             raise SystemExit("the beat model found too few beats in the backing; give the grid by hand: "
                              "amt grid SONG --bpm X --bar1 SECONDS [--meter 4] [--pickup 0]")
         mus0, mus1 = _active_span(folder / cfg["plus"], -40)
         part0, part1 = _active_span(folder / cfg["stem"], -30) if cfg.get("stem") else (mus0, mus1)
         # tempo: a robust straight line through the beats (each beat's index counted step by step)
-        bt = beats[(beats >= mus0 - 1.0) & (beats <= mus1 + 1.0)]
-        if len(bt) < 8:
-            bt = beats
-        beat0 = float(np.median(np.diff(bt)))
-        k = np.r_[0, np.cumsum(np.maximum(1, np.round(np.diff(bt) / beat0)).astype(int))]
-        m = np.ones(len(k), bool)
-        for _ in range(8):
-            slope, icpt = np.polyfit(k[m], bt[m], 1)
-            resid = bt - (slope * k + icpt)
-            new = np.abs(resid) < max(0.05, 3 * np.std(resid[m]))
-            if (new == m).all() or new.sum() < 8:
-                break
-            m = new
+        slope, icpt, resid, m, bt = _line_fit(beats, mus0 - 1.0, mus1 + 1.0)
         beat = float(slope)
         bpm = 60 / beat
         if abs(bpm - round(bpm)) < 0.06:
@@ -545,16 +648,26 @@ def cmd_grid(a):
         steady = m.mean() >= 0.9 and p95 < 0.035
         if a.bpm:  # the user's tempo (e.g. half or double): a constant grid at that tempo, phase from the beats
             bpm, beat, steady = float(a.bpm), 60.0 / float(a.bpm), True
-        report.append(f"beats: {len(bt)} ({(~m).sum()} off the line), tempo {60 / slope:.2f} bpm, "
+        report.append(f"beats ({source}): {len(bt)} ({(~m).sum()} off the line), tempo {60 / slope:.2f} bpm, "
                       f"95% of beats within {1000 * p95:.0f} ms of a steady tempo")
-        # meter: the beat model's vote; 6/4 is usually a waltz counted in two-bar groups
-        meter_s, votes = _meter_vote(j.get("meters"))
-        num, _, den = meter_s.partition("/")
-        meter = int(num) if num.isdigit() else 4
-        report.append(f"meter from the beat model: {meter_s} (by duration: "
-                      + ", ".join(f"{kk} {v:.0f} s" for kk, v in sorted(votes.items(), key=lambda x: -x[1])) + ")")
-        if den and den != "4":
-            report.append(f"WARNING: {meter_s} is not a quarter-note meter; counted as {meter} beats per bar")
+        # meter: tempo-map's beats per bar (tsumugi's vote if tempo-map has none); 6/4 is usually a waltz
+        # counted in two-bar groups
+        if tm and tm["meter"]:
+            meter = int(tm["meter"])
+            report.append(f"meter from tempo-map: {meter}/4; tsumugi's vote: {tsu_meter_s} (by duration: "
+                          + ", ".join(f"{kk} {v:.0f} s" for kk, v in sorted(tsu_votes.items(), key=lambda x: -x[1]))
+                          + ")")
+        else:
+            num, _, den = tsu_meter_s.partition("/")
+            meter = int(num) if num.isdigit() else 4
+            report.append(f"meter from tsumugi: {tsu_meter_s} (by duration: "
+                          + ", ".join(f"{kk} {v:.0f} s" for kk, v in sorted(tsu_votes.items(), key=lambda x: -x[1]))
+                          + ")")
+            if den and den != "4":
+                report.append(f"WARNING: {tsu_meter_s} is not a quarter-note meter; counted as {meter} beats per bar")
+        if tm:
+            report += cross_check(beats, meter, j.get("beats", []), int(tsu_num) if tsu_num.isdigit() else None,
+                                  mus0 - 1.0, mus1 + 1.0)
         if meter == 6:
             r = _accent_ratio(folder / cfg["backing"], downs, beat)
             if r is not None and r > 0.6:

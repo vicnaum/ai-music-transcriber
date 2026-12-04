@@ -21,6 +21,7 @@ dependencies = [
     "tqdm",
     "truststore>=0.10",
     "certifi",
+    "beat-this==1.1.0",  # Beat This (MIT) for tempo-map, the beat grid
 ]
 
 [project.optional-dependencies]

@@ -5,8 +5,11 @@ Nothing below is included in this repository. `amt setup` downloads it from the 
 
 | What | Licence | Used for | Source |
 |---|---|---|---|
-| tsumugi (code, pinned commit) | MIT | note transcription, beats/meter/chords/key | github.com/anime-song/tsumugi |
+| tsumugi (code, pinned commit) | MIT | note transcription, chords/key, a second opinion on tempo/meter | github.com/anime-song/tsumugi |
 | tsumugi weights (best_model, other_v1_5, beat_chord_key) | MIT | the same | huggingface.co/anime-song/instrument_agnostic_amt |
+| tempo-map (code, pinned commit, GitHub source archive) | by this plugin's author (vicnaum); no licence file in the repository yet | beats, downbeats and meter of the beat grid | github.com/vicnaum/tempo-map |
+| Beat This 1.1.0 (code) and its small0 weights | MIT (code and published weights) | the beat/downbeat model tempo-map runs | PyPI (beat-this); weights from cloud.cp.jku.at (CPJKU) |
+| rotary-embedding-torch, soxr | MIT / LGPL-2.1 | Beat This dependencies | PyPI |
 | torchcrepe + CREPE "full" model | MIT | pitch tracking | PyPI |
 | basic-pitch 0.4.0 (own environment) | Apache-2.0 | second-voice voter | PyPI |
 | PyTorch, torchaudio | BSD-3 | model inference | PyPI / download.pytorch.org |

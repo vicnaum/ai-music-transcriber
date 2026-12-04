@@ -116,6 +116,18 @@ def run(args):
         return f"bpm {bpm:.1f} (expected {BPM:.0f}), meter {'/'.join(meters) or '?'} (expected 4/4), chords {chords}"
     step("beats", beats)
 
+    def tempomap():
+        import json
+        from .workflow import TEMPO_MAP_DECODER, TEMPO_MAP_MODE
+        engines.tempo_map(d / "backing.wav", d / "tempo_map.json", decoder=TEMPO_MAP_DECODER, mode=TEMPO_MAP_MODE,
+                          log=d / "tempo_map.log")
+        j = json.loads((d / "tempo_map.json").read_text(encoding="utf-8"))
+        bt = np.array([b["time"] for b in j["beats"]])
+        bpm = 60 / np.median(np.diff(bt)) if len(bt) > 2 else 0
+        meters = sorted({m["beats_per_bar"] for m in j.get("meter_changes") or []})
+        return f"bpm {bpm:.1f} (expected {BPM:.0f}), meter {meters or '?'} (expected [4]), {len(bt)} beats"
+    step("tempo-map", tempomap)
+
     def lily():
         (d / "t.ly").write_text(LY, encoding="utf-8")
         engines.lilypond(d / "t.ly", d, formats=("pdf",))

@@ -3,6 +3,7 @@
 - CREPE pitch (torchcrepe, in-process)          -> npz: t, crepe_f0, crepe_conf
 - tsumugi notes (anime-song/tsumugi, subprocess) -> MIDI
 - tsumugi beat/chord/key/meter model on a MIDI   -> JSON
+- tempo-map (Beat This) beats/downbeats/meter     -> JSON
 - ffmpeg, fluidsynth, LilyPond, MuseScore helpers
 """
 import os
@@ -131,6 +132,27 @@ def tsumugi_beats(mid, out_json, log=None):
            "--midi_path", Path(mid).resolve(), "--output_path", Path(out_json).resolve(),
            "--disable_beat_mapped_midi", "--device", device()]
     run(cmd, log=log, cwd=td, env=env)
+    return out_json
+
+
+# --- tempo-map (Beat This on the audio) ------------------------------------------------------------
+def tempo_map(wav, out_json, decoder="structured", mode="events", log=None, extra=()):
+    """Beats / downbeats / meter straight from the audio: tempo-map (vicnaum) with the Beat This small0
+    model on the CPU and one of tempo-map's decoders. Runs offline on the pinned checkpoint."""
+    td = tools.require("tempo-map")
+    ck = tools.require_checkpoint(MODELS / "beat_this" / tools.BEAT_THIS_CKPT)
+    # tempo_map reads its own version from package metadata: the source archive is run from src/ without
+    # installing it, so give it a minimal one there
+    meta = Path(td) / "src" / "tempo_map-0.0.0+source.dist-info" / "METADATA"
+    if not meta.exists():
+        meta.parent.mkdir(parents=True, exist_ok=True)
+        meta.write_text(f"Metadata-Version: 2.1\nName: tempo-map\nVersion: 0.0.0+{tools.TEMPOMAP_COMMIT[:12]}\n",
+                        encoding="utf-8")
+    env = dict(os.environ, PYTHONUTF8="1")
+    env["PYTHONPATH"] = str(Path(td) / "src") + os.pathsep + env.get("PYTHONPATH", "")
+    cmd = [sys.executable, "-m", "tempo_map.cli", "analyze", Path(wav).resolve(), "--model", ck, "--offline",
+           "--mode", mode, "--decoder", decoder, "--output", Path(out_json).resolve(), *extra]
+    run(cmd, log=log, env=env)
     return out_json
 
 

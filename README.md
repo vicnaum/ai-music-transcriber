@@ -4,7 +4,7 @@ A Claude Code plugin that turns a recording with your instrument's part in it (a
 music and play-along videos:
 
 1. **separates** the part from the backing (MVSep's server model, two passes; or your own minus),
-2. finds the **beat grid**, the meter, the key and the **chords**,
+2. finds the **beat grid** and the meter (tempo-map with the Beat This model), the key and the **chords** (tsumugi),
 3. makes an automatic **draft** score (CREPE + tsumugi + basic-pitch → stem2score),
 4. has an **AI transcriber** (one Claude Opus agent at maximum effort, writing LilyPond) produce the real
    score, checked against the recording with ready-made tools,
@@ -44,7 +44,7 @@ with your Claude account when it asks (once), and type:
 
 Then say, for example: "Make notes and play-along videos from C:\Music\song.mp3". On first use Claude
 runs the setup (about 2 GB of downloads: Python packages, ffmpeg, LilyPond, FluidSynth, MuseScore 4,
-the tsumugi models).
+the tsumugi and Beat This models).
 
 For the separation step you need a free account at [mvsep.com](https://mvsep.com) and its API token
 (Claude shows you where to find it; you paste it into a small window, never into the chat). It is stored
@@ -69,7 +69,7 @@ part of the conversation. Nothing else is uploaded.
 ## Licences
 This project: MIT (see LICENSE). Downloaded at setup, not included: ffmpeg (GPL build from gyan.dev),
 LilyPond (GPL), FluidSynth (LGPL), MuseScore 4 (GPL; its MS Basic soundfont is MIT), tsumugi code and
-weights (MIT), torchcrepe (MIT) and the CREPE model, basic-pitch (Apache-2.0), Verovio (LGPL), PyTorch
+weights (MIT), tempo-map (by this plugin's author), Beat This code and weights (MIT), torchcrepe (MIT) and the CREPE model, basic-pitch (Apache-2.0), Verovio (LGPL), PyTorch
 (BSD). See NOTICE.md. No recordings or scores are included.
 
 ---
