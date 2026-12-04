@@ -98,9 +98,15 @@ def main():
                    end=round(dur, 3), fade_out=0.0), open(out / "timing.json", "w"), indent=1)
     sections = []
     if a.sections:
-        for item in a.sections.split(","):
-            name, rng = item.rsplit(":", 1)
-            f, l = map(int, rng.split("-"))
+        if a.sections.lstrip().startswith("["):  # JSON [[name, first, last], ...] (names may contain commas)
+            items = [(str(n), int(f), int(l)) for n, f, l in json.loads(a.sections)]
+        else:  # "Name:1-4,Name 2:5-36"
+            items = []
+            for item in a.sections.split(","):
+                name, rng = item.rsplit(":", 1)
+                f, l = map(int, rng.split("-"))
+                items.append((name, f, l))
+        for name, f, l in items:
             f, l = (1 if f == 1 else f + shift_bars), l + shift_bars
             sections.append(dict(name=name.strip(), first=f, last=l))
     song = {"format": "playalong-song/0.2", "title": cfg.get("title", "").split(" — ")[0], "artist": a.artist,

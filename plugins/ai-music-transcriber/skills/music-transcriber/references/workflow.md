@@ -79,7 +79,8 @@ melody really goes lower. CPU times (4-minute song): CREPE ~15–20 min, tsumugi
 `AMT kit SONG [--trusted refs/FILE]` → `ai/BRIEF.md` (the transcriber's brief, from
 `references/transcriber_brief.md`), `ai/inputs/*`, `ai/skeleton.ly`. Re-run it after new references or a
 grid change. If you know the form (intro/verses/choruses), put it in `song.json → sections`
-(`{"1": "Intro", "5": "Chorus 1"}`) before `kit`; otherwise the transcriber writes `ai/sections.json`.
+(`{"1": "Intro", "5": "Chorus 1"}`) before `kit`; otherwise the transcriber writes `ai/sections.json` (if it exists, the videos use it rather than
+song.json's sections).
 
 ## 7. the transcriber agent
 One agent, whole song, model opus, max effort (the plugin's `transcriber` agent has that set). First
@@ -127,6 +128,8 @@ do not compute it from the grid by hand. `AMT tool bars SONG A B` prints what wa
 - **NO_WINDOW**: the token window could not open (no desktop session) or was cancelled.
 - **"… is not installed: run `amt setup`"**: run `AMT setup`.
 - **METER**: the video supports 2/4 to 6/4.
+- **LY_VOICES / LY_RHYTHM**: the score has three different note lengths sounding at once, or a rhythm finer
+  than 32nds / 16th triplets (quintuplets, 32nd triplets, 64ths): ask the transcriber to rewrite those bars.
 - **PICKUP**: the transcriber wrote a pickup that is not whole beats; ask the agent to write it as whole
   beats (rests first).
 - **UNSAFE_LY**: the LilyPond file contains Scheme code that could run programs, touch files or load other

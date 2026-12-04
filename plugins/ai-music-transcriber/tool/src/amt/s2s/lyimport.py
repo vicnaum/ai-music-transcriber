@@ -52,6 +52,11 @@ def listener():
     raise SystemExit("event-listener.ly not found in the LilyPond installation")
 
 
+LY_RHYTHM = ("LY_RHYTHM: the score uses a rhythm finer than the supported grid (32nd notes, 16th/8th triplets, "
+             "sextuplets): e.g. quintuplets, 32nd triplets or 64ths. Write those notes with supported values "
+             "(or as grace notes) and import again")
+
+
 def read_events(notes_file):
     notes, last = [], None
     for line in open(notes_file, encoding="utf-8"):
@@ -61,6 +66,9 @@ def read_events(notes_file):
         main = float(mom.split("-")[0]) if grace else float(mom)
         if kind == "note":
             pitch, dur = int(f[2]), float(f[4])
+            for x in (main, dur):
+                if abs(x * 4 * S.TPB - round(x * 4 * S.TPB)) > 0.01:
+                    raise SystemExit(LY_RHYTHM)
             last = dict(on=round(main * 4 * S.TPB), dur=round(dur * 4 * S.TPB), p=pitch, grace=grace, tie=False)
             notes.append(last)
         elif kind == "tie" and last is not None:
@@ -78,13 +86,21 @@ def build(notes):
     for n in joined:
         e = dict(on=n["on"], off=n["on"] + n["dur"], ps=[n["p"]], flag="", gr=[], vel=80, tie=n["tie"])
         host = [x for x in v1 if x["on"] == e["on"] and x["off"] == e["off"]]
-        if host:
-            host[0]["ps"].append(n["p"])
+        if host:  # a chord note: the chord is tied if any of its notes is
+            if n["p"] not in host[0]["ps"]:
+                host[0]["ps"].append(n["p"])
+            host[0]["tie"] = host[0]["tie"] or n["tie"]
             continue
         if any(x["on"] < e["off"] and x["off"] > e["on"] for x in v1):
             h2 = [x for x in v2 if x["on"] == e["on"] and x["off"] == e["off"]]
             if h2:
-                h2[0]["ps"].append(n["p"])
+                if n["p"] not in h2[0]["ps"]:
+                    h2[0]["ps"].append(n["p"])
+                h2[0]["tie"] = h2[0]["tie"] or n["tie"]
+            elif any(x["on"] < e["off"] and x["off"] > e["on"] for x in v2):
+                raise SystemExit(f"LY_VOICES: three different note lengths sound at once around beat {e['on'] / S.TPB:g} "
+                                 f"of the score: only two voices are supported. Write it as two voices (tie or "
+                                 "shorten the extra note) and import again")
             else:
                 v2.append(e)
             continue
@@ -139,9 +155,12 @@ def main():
         lo = grid.bar_start_beat(m) * S.TPB
         beats = grid.measure_beats(m)
         hi = lo + beats * S.TPB
-        lines.append(f"m{m}: " + " ".join(S.voice_tokens(v1, lo, hi, grids, lo, beats)))
-        if any(e["on"] < hi and e["off"] > lo for e in v2):
-            lines.append(f"m{m}v2: " + " ".join(S.voice_tokens(v2, lo, hi, grids, lo, beats)))
+        try:
+            lines.append(f"m{m}: " + " ".join(S.voice_tokens(v1, lo, hi, grids, lo, beats)))
+            if any(e["on"] < hi and e["off"] > lo for e in v2):
+                lines.append(f"m{m}v2: " + " ".join(S.voice_tokens(v2, lo, hi, grids, lo, beats)))
+        except KeyError:
+            raise SystemExit(f"bar {m}: " + LY_RHYTHM)
     (od / "score.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     txt_to_musicxml(od / "score.txt", od / "score.musicxml", cfg, grid)
     ng = sum(len(e["gr"]) for e in v1)

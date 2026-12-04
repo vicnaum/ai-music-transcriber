@@ -385,7 +385,7 @@ def _key_from(j, chords_bars=None):
         lab = c.get("chord", "N")
         if lab in ("N", "X"):
             continue
-        cr, _, q = lab.partition(":")
+        cr, _, q = lab.split("/")[0].partition(":")  # "C/E" (major, no colon) or "A:m7/G"
         cr = flats.get(cr, cr)
         d = c["end"] - c["start"]
         minor = q.startswith("m") and not q.startswith("maj")
@@ -393,7 +393,7 @@ def _key_from(j, chords_bars=None):
             dur["maj"] += d
         if cr == rel_minor and minor:
             dur["min"] += d
-    last = next((c["chord"] for c in reversed(chords) if c.get("chord") not in ("N", "X")), "")
+    last = next((c["chord"] for c in reversed(chords) if c.get("chord") not in ("N", "X")), "").split("/")[0]
     lq = last.partition(":")[2]
     lminor = lq.startswith("m") and not lq.startswith("maj")
     if flats.get(last.split(":")[0], last.split(":")[0]) == rel_minor and lminor:
@@ -1151,16 +1151,7 @@ def cmd_video(a):
         raise SystemExit(f"METER: the video generator supports 2/4 to 6/4; this song is {grid.meter}/4")
     vd = folder / "video"
     vd.mkdir(exist_ok=True)
-    secs = cfg.get("sections") or {}
-    sj = folder / "ai" / "sections.json"
-    if not secs and sj.exists():
-        secs = json.loads(sj.read_text(encoding="utf-8-sig"))  # PowerShell writes a BOM
-    starts = sorted(int(k) for k in secs) or [1]
-    if starts[0] != 1:
-        starts = [1] + starts
-        secs = dict(secs, **{"1": secs.get("1", "Intro")})
-    spec = ",".join(f"{secs.get(str(b), 'Song')}:{b}-{(starts[i + 1] - 1) if i + 1 < len(starts) else grid.bars}"
-                    for i, b in enumerate(starts) if b <= grid.bars)
+    spec = json.dumps(section_spec(folder, cfg, grid.bars), ensure_ascii=False)
     plus = vd / "plus.mp3"
     require_score_matches_grid(folder)
     use_plus = plus_fresh(folder)
@@ -1189,6 +1180,33 @@ def cmd_video(a):
     bars = tuple(int(x) for x in a.draft.split("-")) if a.draft else None
     build.run(str(vd / "song"), bars=bars, only=a.only, still=None, work=str(vd / "work"), out=str(vd))
     return 0
+
+
+def section_spec(folder, cfg, nbars):
+    """[[name, first bar, last bar], ...] covering bars 1..nbars. The transcriber's ai/sections.json wins
+    over song.json's (the brief lets it correct the form); a pickup entry ("0") names bar 1; entries
+    outside the song are dropped."""
+    sj = folder / "ai" / "sections.json"
+    secs = {}
+    if sj.exists():
+        try:
+            secs = json.loads(sj.read_text(encoding="utf-8-sig"))  # PowerShell writes a BOM
+        except ValueError:
+            print("NOTE: ai/sections.json is not valid JSON: ignored")
+    if not isinstance(secs, dict) or not secs:
+        secs = cfg.get("sections") or {}
+    named = {}
+    for k, v in secs.items():
+        try:
+            b = int(k)
+        except (TypeError, ValueError):
+            continue
+        b = 1 if b == 0 else b
+        if 1 <= b <= nbars and (b not in named or str(k) != "0"):
+            named[b] = str(v).strip() or "Section"
+    named.setdefault(1, "Intro" if len(named) else "Song")
+    starts = sorted(named)
+    return [[named[b], b, (starts[i + 1] - 1) if i + 1 < len(starts) else nbars] for i, b in enumerate(starts)]
 
 
 def cmd_video_bar(a):

@@ -27,7 +27,7 @@ from PIL import Image
 from . import config, musescore, styles
 from .score import _num, _walk, sha
 
-ENGRAVER_VERSION = "5"
+ENGRAVER_VERSION = "6"  # 6: one-bar lines borrow the bar-position scale of the other lines
 DENSITIES = (1.0, 1.1, 1.2, 1.35, 1.5)
 CREDIT_PATS = (r"<credit\b.*?</credit>", r"<work>.*?</work>", r"<movement-title>.*?</movement-title>",
                r'<creator type="composer">.*?</creator>')
@@ -370,6 +370,22 @@ def split_pass(d, score, layout, view_w, space_px, spelling, log):
 
     scale = dpi / styles.UNITS_PER_IN
     left = int(styles.MARGIN_IN * dpi)
+
+    def bar_geometry(k):
+        """mpos boxes and svg bar lines of line k (bar x positions are mapped onto the svg via the bar lines)."""
+        dd, s, _, _ = done[k]
+        els = sorted(((float(e.get("x")), float(e.get("sx"))) for e in ET.parse(dd / f"l{k:02d}.mpos").getroot().iter("element")))
+        bl = sorted({round(float(x), 1) for x in re.findall(r'<polyline class="BarLine"[^>]*points="([\d.]+),', s)})
+        rights = np.array([x + sx for x, sx in els])
+        return els, bl, rights, min(len(rights), len(bl))
+    # the mpos -> svg scale is the same on every line (same style and resolution): a one-bar line, whose
+    # single bar line cannot fix both scale and offset, borrows the scale of the multi-bar lines
+    slopes = []
+    for k in range(len(lines)):
+        _, bl, rights, n = bar_geometry(k)
+        if n >= 2:
+            slopes.append(np.polyfit(rights[-n:], np.array(bl[-n:]), 1)[0])
+    common_fa = float(np.median(slopes)) if slopes else None
     imgs, out_lines = [], []
     for k, L in enumerate(lines):
         a, b = L["bars"]
@@ -379,14 +395,16 @@ def split_pass(d, score, layout, view_w, space_px, spelling, log):
         ink = np.where((np.asarray(page.convert("L")) < 200).any(1))[0]
         top, bot = max(ink[0] - 8, 0), min(ink[-1] + 8, page.height)
         img = page.crop((0, top, view_w, bot))
-        # bar x positions: mpos boxes mapped onto the svg via the bar lines (as engrave_strip.py)
-        els = sorted(((float(e.get("x")), float(e.get("sx"))) for e in ET.parse(dd / f"l{k:02d}.mpos").getroot().iter("element")))
-        bl = sorted({round(float(x), 1) for x in re.findall(r'<polyline class="BarLine"[^>]*points="([\d.]+),', s)})
-        rights = np.array([x + sx for x, sx in els])
-        n = min(len(rights), len(bl))
-        with warnings.catch_warnings():  # a one-bar line fits a line through one point (as the first pipeline did)
-            warnings.simplefilter("ignore", np.exceptions.RankWarning)
+        els, bl, rights, n = bar_geometry(k)
+        if n >= 2:
             fa, fb = np.polyfit(rights[-n:], np.array(bl[-n:]), 1)
+        elif n == 1 and common_fa is not None:
+            fa = common_fa
+            fb = bl[-1] - fa * rights[-1]
+        else:  # a song of one-bar lines only: the old one-point fit
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", np.exceptions.RankWarning)
+                fa, fb = np.polyfit(rights[-n:], np.array(bl[-n:]), 1)
         meas = [{"n": a + i, "x0": (fa * x + fb) * scale - left, "x1": (fa * (x + sx) + fb) * scale - left}
                 for i, (x, sx) in enumerate(els)]
         if len(meas) != b - a + 1:

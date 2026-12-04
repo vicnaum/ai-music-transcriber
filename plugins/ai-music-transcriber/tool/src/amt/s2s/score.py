@@ -197,29 +197,37 @@ def dp_onsets(beats, P, fixed=None):
     backs = [{}]
     for i in range(1, len(beats)):
         b, bp = beats[i], beats[i - 1]
-        new, back = {}, {}
         prev = sorted(cost.items(), key=lambda kv: kv[1])
-        for k, t in enumerate(cands[i]):
-            dev = b - t / TPB
-            base = dev ** 2 / sa ** 2 + lam * pos_weight(t)
-            ft = family(t)
-            for (kp, fam), c0 in prev:
-                tp = cands[i - 1][kp]
-                if tp >= t:
-                    continue
-                if t // TPB == tp // TPB:
-                    if fam and ft and fam != ft and not (fixed and (i in fixed or i - 1 in fixed)):
-                        continue  # would mix binary and ternary in one beat
-                    nf = fam or ft
-                else:
-                    nf = ft
-                sig = ss * (1 + max(0.0, (b - bp) - 0.5))  # notes far apart need not keep the same lag
-                c = c0 + (dev - (bp - tp / TPB)) ** 2 / sig ** 2 + base
-                if (t - tp) not in COMMON_IOI and (t - tp) < 96:
-                    c += ioi_pen
-                if c < new.get((k, nf), INF):
-                    new[(k, nf)] = c
-                    back[(k, nf)] = (kp, fam)
+        for relax in (False, True):
+            if relax:
+                # no candidate can follow the previous note (a dragged run, a dense ornament): offer the next
+                # grid positions after the earliest previous one, and allow mixing binary/ternary here
+                tmin = min(cands[i - 1][kp] for (kp, _), _c in prev)
+                cands[i] = [t for t in range(tmin + 1, tmin + 2 * TPB + 1) if t % 3 == 0 or t % 4 == 0]
+            new, back = {}, {}
+            for k, t in enumerate(cands[i]):
+                dev = b - t / TPB
+                base = dev ** 2 / sa ** 2 + lam * pos_weight(t)
+                ft = family(t)
+                for (kp, fam), c0 in prev:
+                    tp = cands[i - 1][kp]
+                    if tp >= t:
+                        continue
+                    if t // TPB == tp // TPB:
+                        if fam and ft and fam != ft and not relax and not (fixed and (i in fixed or i - 1 in fixed)):
+                            continue  # would mix binary and ternary in one beat
+                        nf = fam or ft
+                    else:
+                        nf = ft
+                    sig = ss * (1 + max(0.0, (b - bp) - 0.5))  # notes far apart need not keep the same lag
+                    c = c0 + (dev - (bp - tp / TPB)) ** 2 / sig ** 2 + base
+                    if (t - tp) not in COMMON_IOI and (t - tp) < 96:
+                        c += ioi_pen
+                    if c < new.get((k, nf), INF):
+                        new[(k, nf)] = c
+                        back[(k, nf)] = (kp, fam)
+            if new:
+                break
         cost = new
         backs.append(back)
     state = min(cost, key=cost.get)

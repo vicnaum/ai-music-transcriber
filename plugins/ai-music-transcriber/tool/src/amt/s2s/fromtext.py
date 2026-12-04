@@ -91,7 +91,8 @@ def main():
         if pts and (b - pts[-1][0] < 0.25 or s <= pts[-1][1]):
             continue
         pts.append((b, s))
-    tempos = [(b0, min(220.0, max(40.0, (b1_ - b0) / (s1 - s0) * 60))) for (b0, s0), (b1_, s1) in zip(pts, pts[1:])]
+    from .feel import tempos_from_points
+    tempos = tempos_from_points(pts) if len(pts) > 1 else []
     tempos.append((pts[-1][0], grid_bpm(grid)))
     tree = ET.parse(od / "score.musicxml")
     part = tree.getroot().find("part")

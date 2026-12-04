@@ -31,6 +31,9 @@ def midi_of(name):
 
 class Song:
     def __init__(self, path):
+        if not Path(path).exists():  # a folder name or a title, like every `amt <step>` command accepts
+            from ..workflow import song_path
+            path = song_path(path)
         self.cfg, self.grid = load_song(path)
         self.dir = Path(self.cfg["_dir"])
         self.work = Path(self.cfg["work_dir"])

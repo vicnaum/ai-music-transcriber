@@ -83,18 +83,39 @@ def ask_token():
         return None
     root.title("MVSep")
     root.attributes("-topmost", True)
-    tk.Label(root, text="Вставьте ваш API-ключ MVSep (Ctrl+V) и нажмите «Сохранить».\n"
+    tk.Label(root, text="Вставьте ваш API-ключ MVSep (Ctrl+V или кнопка «Вставить») и нажмите «Сохранить».\n"
                         "Его можно найти на странице mvsep.com/ru/full_api, войдя в свой аккаунт.",
              justify="left", padx=14, pady=10, font=("Segoe UI", 11)).pack()
     e = tk.Entry(root, width=48, show="•", font=("Segoe UI", 12))
     e.pack(padx=14, pady=4)
     e.focus_force()
 
+    def paste(*_):
+        try:
+            text = root.clipboard_get()
+        except Exception:  # noqa: BLE001  (empty clipboard)
+            return "break"
+        e.delete(0, "end")
+        e.insert(0, text.strip())
+        return "break"
+
+    def ctrl_key(ev):
+        # Ctrl+V by the physical key: Tk binds <<Paste>> to the keysym "v", which a Russian (or any
+        # non-Latin) keyboard layout does not produce. keycode 86 = V on Windows, 55 on X11.
+        if ev.keycode in (86, 55) and (ev.keysym or "").lower() != "v":
+            return paste()
+        return None
+    e.bind("<Control-KeyPress>", ctrl_key)
+    menu = tk.Menu(root, tearoff=0)
+    menu.add_command(label="Вставить", command=paste)
+    e.bind("<Button-3>", lambda ev: menu.tk_popup(ev.x_root, ev.y_root))
+
     def ok(*_):
         result["t"] = e.get()
         root.destroy()
     row = tk.Frame(root)
     row.pack(pady=10)
+    tk.Button(row, text="Вставить", command=paste, width=12).pack(side="left", padx=6)
     tk.Button(row, text="Сохранить", command=ok, width=12).pack(side="left", padx=6)
     tk.Button(row, text="Отмена", command=root.destroy, width=12).pack(side="left", padx=6)
     root.bind("<Return>", ok)

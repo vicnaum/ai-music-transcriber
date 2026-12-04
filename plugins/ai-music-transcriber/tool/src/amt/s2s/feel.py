@@ -160,6 +160,20 @@ def insert_tempos(src, dst, tempos, grid):
     return placed
 
 
+def tempos_from_points(pts, lo=20.0, hi=400.0):
+    """(beat, seconds) points -> [(beat, bpm)] tempo marks. Each segment aims at its target time from where
+    the playback really is (a clamped segment arrives late or early; the next one makes up for it, so an
+    error never accumulates). Repeated equal marks are left out."""
+    tempos, now = [], pts[0][1]
+    for (b0, _s0), (b1, s1) in zip(pts, pts[1:]):
+        bpm = (b1 - b0) * 60.0 / max(s1 - now, 1e-6)
+        bpm = min(hi, max(lo, bpm))
+        now += (b1 - b0) * 60.0 / bpm
+        if not tempos or abs(tempos[-1][1] - bpm) >= 0.01:
+            tempos.append((b0, bpm))
+    return tempos
+
+
 def tempo_points(grid, anchors, min_gap=0.25):
     """(score beat, seconds) points the playback must hit: every measured beat of the grid (so tempo
     changes, also inside a bar, are kept), each nudged by the timing of nearby matched notes. A note's
@@ -222,11 +236,7 @@ def main():
     if not anchors:
         print("no written notes could be matched to the recording: tempo marks follow the beat grid only")
     pts = tempo_points(grid, anchors, a.min_gap)
-    tempos = []
-    for (b0, s0), (b1_, s1) in zip(pts, pts[1:]):
-        bpm = min(220.0, max(40.0, (b1_ - b0) / (s1 - s0) * 60))
-        if not tempos or abs(tempos[-1][1] - bpm) >= 0.01:  # no repeated marks where the tempo stays
-            tempos.append((b0, bpm))
+    tempos = tempos_from_points(pts)
     last = 60.0 / grid.beat_len(pts[-1][0])
     if not tempos or abs(tempos[-1][1] - last) >= 0.01:
         tempos.append((pts[-1][0], last))

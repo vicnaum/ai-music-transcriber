@@ -9,11 +9,12 @@ from .grid import load_song
 def label(c):
     if c in ("N", "X"):
         return "N"
-    root, _, q = c.partition(":")
+    main, _, bass = c.partition("/")  # the bass first: a major slash chord has no colon ("C/E")
+    root, _, q = main.partition(":")
     q = q or "maj"
     q = {"maj": "", "min": "m", "m": "m", "7": "7", "m7": "m7", "maj7": "maj7", "hdim7": "m7b5", "dim": "dim",
-         "dim7": "dim7", "sus4": "sus4", "min7": "m7", "aug": "+"}.get(q.split("/")[0], q.split("/")[0])
-    return root + q + ("/" + c.split("/")[1] if "/" in c and ":" not in c.split("/")[1] else "")
+         "dim7": "dim7", "sus4": "sus4", "min7": "m7", "aug": "+"}.get(q, q)
+    return root + q + (f"/{bass}" if bass and ":" not in bass else "")
 
 
 def main():

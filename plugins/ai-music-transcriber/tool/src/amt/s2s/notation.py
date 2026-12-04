@@ -84,13 +84,17 @@ def chord_figure(c):
 def safe_chord(fig):
     """a ChordSymbol; when music21 doesn't know an extension, fall back to the plainer chord."""
     import re
+    main, _, bass = fig.partition("/")
+    plain = re.sub(r"\([^)]*\)", "", main) + (f"/{bass}" if bass else "")  # without the bracketed tensions
     for f in (fig, fig.replace("maj9", "maj7"), re.sub(r"(m?)9", r"\g<1>7", fig), re.sub(r"7b9", "7", fig),
-              re.sub(r"(maj7|m7b5|m7|7|m9|9|maj9|7b9)", lambda x: {"m9": "m7", "9": "7", "maj9": "maj7", "7b9": "7"}.get(x.group(1), x.group(1)), fig)):
+              re.sub(r"(maj7|m7b5|m7|7|m9|9|maj9|7b9)", lambda x: {"m9": "m7", "9": "7", "maj9": "maj7", "7b9": "7"}.get(x.group(1), x.group(1)), fig),
+              plain, re.sub(r"\([^)]*\)", "", main)):
         try:
             return harmony.ChordSymbol(f)
         except Exception:  # noqa
             continue
-    return harmony.ChordSymbol(re.match(r"[A-G][#b-]?m?", fig).group(0))
+    # the bare triad; "m" only as minor, never the "m" of "maj"
+    return harmony.ChordSymbol(re.match(r"[A-G][#b-]?(?:m(?!aj))?", fig).group(0))
 
 
 def build(meas, cfg, grid, review=False, bars=None, title=None, chords=None):

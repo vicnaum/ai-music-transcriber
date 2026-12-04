@@ -191,6 +191,7 @@ function buildRows() {
     clearTimeout(tmr); tmr = setTimeout(save, 600);
   });
   updateCount();
+  if (!Object.keys(PREV).length) document.getElementById("filter").value = "all";  // first review: everything
   applyFilter();
 }
 buildRows();
