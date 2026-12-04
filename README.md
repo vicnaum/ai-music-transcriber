@@ -49,7 +49,7 @@ the tsumugi models).
 For the separation step you need a free account at [mvsep.com](https://mvsep.com) and its API token
 (Claude shows you where to find it; you paste it into a small window, never into the chat). It is stored
 only on your computer. The free plan takes recordings up to 10 minutes / 100 MB. If you already have the
-part and the backing as separate files, or the minus, nothing is uploaded.
+part and the backing as separate files, or the minus, nothing is sent to MVSep.
 
 What goes where: the recording goes to mvsep.com for the separation (unless you give your own stems or
 minus). The detected notes, chords, reference scores and the score text are read by Claude (Anthropic) as
@@ -111,7 +111,7 @@ weights (MIT), torchcrepe (MIT) and the CREPE model, basic-pitch (Apache-2.0), V
 3. Для разделения партии нужен бесплатный аккаунт на [mvsep.com](https://mvsep.com). Claude подскажет,
    где взять ключ (API-токен); вы вставляете его в маленькое окно, а не в чат. Он хранится только на
    вашем компьютере. Бесплатный тариф принимает записи до 10 минут / 100 МБ. Если у вас уже есть партия и
-   аккомпанемент отдельными файлами или минусовка, ничего не загружается.
+   аккомпанемент отдельными файлами или минусовка, на MVSep ничего не отправляется.
 
    Что куда уходит: запись — на mvsep.com для разделения (если вы не дали свои дорожки или минус).
    Распознанные ноты, аккорды, ноты-образцы и текст партитуры читает Claude (Anthropic) как часть

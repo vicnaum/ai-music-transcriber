@@ -198,7 +198,22 @@ def run(song_dir, bars=None, only=None, still=None, work=None, out=None):
             continue
         audio = song.minus if kind == "minus" else plus_audio(ctx, log)
         target = out / f"{name}_{kind}{suffix}.mp4"
+        side = target.with_suffix(".timing.json")
+        side.unlink(missing_ok=True)  # until this render succeeds, the video has no timing of its own
         t0 = time.time()
         n = ctx.renderer.encode(audio, target, start, end, fade, log=log)
         log(f"{kind}: {n} frames ({start:.2f}-{end:.2f} s) -> {target} in {time.time() - t0:.0f} s")
+        write_video_timing(song, side, start)
     log(musescore.summary())
+
+
+def write_video_timing(song, side, start):
+    """Beside each finished video: its bars on the video's own clock (clip start subtracted) and the
+    offset between video and score bar numbers (amt.json of the song folder, if any)."""
+    import json
+    tj = json.loads((song.dir / "timing.json").read_text(encoding="utf-8"))
+    aj = song.dir / "amt.json"
+    off = json.loads(aj.read_text(encoding="utf-8")).get("bar_offset", 0) if aj.exists() else 0
+    bars = [dict(n=b["n"], t0=round(b["t0"] - start, 4), t1=round(b["t1"] - start, 4),
+                 beats=[round(x - start, 4) for x in b.get("beats", [])]) for b in tj["bars"]]
+    side.write_text(json.dumps({"clip_start": start, "bar_offset": off, "bars": bars}, indent=0), encoding="utf-8")

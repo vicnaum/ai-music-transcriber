@@ -228,7 +228,7 @@ def verify(path: Path, name=None):
                          f"deleted. Try `amt setup` again; if it repeats, the download source changed.")
 
 
-def checkpoint_ok(path: Path):
+def checkpoint_ok(path: Path, rehash=False):
     """True if PATH is the exact pinned file (SHA256). The full hash is computed once and remembered in a
     PATH.verified stamp keyed by size and modification time, so later checks are instant."""
     path = Path(path)
@@ -239,7 +239,7 @@ def checkpoint_ok(path: Path):
     stamp = path.with_name(path.name + ".verified")
     sig = f"{want} {st.st_size} {st.st_mtime_ns}"
     try:
-        if stamp.read_text(encoding="utf-8").strip() == sig:
+        if not rehash and stamp.read_text(encoding="utf-8").strip() == sig:
             return True
     except OSError:
         pass
@@ -389,7 +389,7 @@ def setup(skip_musescore=False):
         install_zip("tsumugi", TSUMUGI_ZIP, check_tree=_tree_ok)
     for c in TSUMUGI_CKPTS:
         dest = MODELS / "tsumugi" / c
-        if dest.exists() and not checkpoint_ok(dest):  # damaged or replaced: set aside and fetch it again
+        if dest.exists() and not checkpoint_ok(dest, rehash=True):  # full hash once per setup run
             print(f"  {c} is not the expected file: downloading it again")
             os.replace(dest, dest.with_name(dest.name + ".bad"))
         if not dest.exists():

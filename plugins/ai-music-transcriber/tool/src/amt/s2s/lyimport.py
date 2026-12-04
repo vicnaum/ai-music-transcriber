@@ -145,7 +145,7 @@ def main():
     (od / "score.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     txt_to_musicxml(od / "score.txt", od / "score.musicxml", cfg, grid)
     ng = sum(len(e["gr"]) for e in v1)
-    print(f"wrote {od}/score.txt + score.musicxml: {len(v1)} voice-1 events, {len(v2)} voice-2 events, {ng} graces")
+    print(f"wrote {od / 'score.txt'} + score.musicxml: {len(v1)} voice-1 events, {len(v2)} voice-2 events, {ng} graces")
 
 
 if __name__ == "__main__":

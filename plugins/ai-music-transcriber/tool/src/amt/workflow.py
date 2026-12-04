@@ -14,8 +14,10 @@
 """
 import json
 import math
+import os
 import re
 import shutil
+import time
 import unicodedata
 from pathlib import Path
 
@@ -146,7 +148,9 @@ def cmd_new(a):
            "harmony": {"max_voices": 2, "min_interval": 3, "max_interval": 9},
            "sections": {}}
     write_cfg(folder, cfg)
-    lossy = info["codec"] in ("mp3", "aac", "vorbis", "opus") and info["bitrate"] and info["bitrate"] < 256000
+    # "low bitrate" per codec: AAC/Opus/Vorbis are clean at much lower rates than MP3
+    limit = {"mp3": 256000, "aac": 160000, "vorbis": 160000, "opus": 128000}.get(info["codec"])
+    lossy = bool(limit and info["bitrate"] and info["bitrate"] < limit)
     print(f"song folder: {folder}")
     print(f"recording: {info['codec']}, {info['sr']} Hz, {info['channels']} ch, {info['duration']:.1f} s"
           + (f", {info['bitrate'] // 1000} kbps" if info["bitrate"] else ""))
@@ -226,15 +230,23 @@ def cmd_separate(a):
                 raise SystemExit("give both --part and --backing")
             if not Path(src).exists():
                 raise SystemExit(f"file not found: {src}")
+        # both decoded to FLAC (44.1 kHz stereo, audio only) in a staging folder first: every later step reads
+        # FLAC whatever the given format was (AAC/M4A cannot be read by soundfile), the live pair is only
+        # replaced when both decodes worked, and --part/--backing may point at the live files (even swapped)
+        stage = stems / "_staging"
+        if stage.exists():
+            shutil.rmtree(stage)
+        stage.mkdir()
         for src, name in ((a.part, "part"), (a.backing, "backing")):
-            # decoded to FLAC (44.1 kHz stereo, audio only) by ffmpeg: every later step reads FLAC, whatever
-            # the given format was (AAC/M4A cannot be read by soundfile)
-            dst = stems / (name + ".flac")
-            tmp = stems / (name + ".part.flac")
             engines.run([tools.require("ffmpeg"), "-v", "error", "-y", "-i", src, "-map", "0:a:0", "-map_metadata", "-1",
-                         "-ac", "2", "-ar", "44100", "-sample_fmt", "s32", tmp])
-            tmp.replace(dst)
-            cfg["stem" if name == "part" else "backing"] = rel(folder, dst)
+                         "-ac", "2", "-ar", "44100", "-sample_fmt", "s32", stage / (name + ".flac")])
+        for name in ("part", "backing"):
+            os.replace(stage / (name + ".flac"), stems / (name + ".flac"))
+            cfg["stem" if name == "part" else "backing"] = rel(folder, stems / (name + ".flac"))
+        shutil.rmtree(stage, ignore_errors=True)
+        for name in ("part", "backing"):  # fresh listening copies
+            engines.run([tools.require("ffmpeg"), "-v", "error", "-y", "-i", stems / (name + ".flac"), "-b:a", "192k",
+                         stems / (name + ".mp3")])
         write_cfg(folder, cfg)
         print(f"using the given stems: {cfg['stem']}, {cfg['backing']}")
         return 0
@@ -420,8 +432,9 @@ def cmd_grid(a):
     gdir.mkdir(exist_ok=True)
     report = []
     prev = cfg.get("grid") or {}
-    if prev and any(v is not None for v in (a.bpm, a.bar1, a.meter, a.pickup, a.bars)):
-        # a correction of a grid the user already checked: keep its meter and pickup unless given again
+    if prev and not getattr(a, "redetect", False):
+        # a re-run or correction of a grid the user may already have checked: keep its meter, pickup and bar
+        # count unless given again (or --redetect)
         kept = []
         if a.meter is None and prev.get("meter"):
             a.meter = prev["meter"]
@@ -429,8 +442,13 @@ def cmd_grid(a):
         if a.pickup is None and "pickup_beats" in prev:
             a.pickup = prev["pickup_beats"]
             kept.append(f"pickup {a.pickup}")
+        same_tempo = a.bpm is None or (prev.get("bpm") and abs(float(a.bpm) - float(prev["bpm"])) < 1e-6)
+        if a.bars is None and prev.get("bars") and same_tempo and a.meter == prev.get("meter"):
+            a.bars = prev["bars"]  # a tempo or meter change changes the count; a moved bar 1 does not
+            kept.append(f"{a.bars} bars")
         if kept:
-            report.append("kept from the previous grid: " + ", ".join(kept) + " (give --meter / --pickup to change)")
+            report.append("kept from the previous grid: " + ", ".join(kept) + " (give --meter / --pickup / --bars "
+                          "to change them, or --redetect to detect everything afresh)")
     if a.bpm and a.bar1 is not None:  # manual grid
         grid_cfg = {"bpm": a.bpm, "bar1": a.bar1, "meter": a.meter or 4, "pickup_beats": a.pickup or 0,
                     "bars": a.bars or 0}
@@ -503,10 +521,14 @@ def cmd_grid(a):
             pickup = int(min(meter - 1, math.ceil((bar1 - part0) / beat - 0.25)))
         if a.pickup is not None:
             pickup = a.pickup
+            if pickup:
+                report.append(f"{pickup}-beat pickup (as given or kept)")
+        elif pickup:
+            report.append(f"the part starts {bar1 - part0:.2f} s before bar 1: {pickup}-beat pickup (detected)")
         if steady:
             b1 = round(float(bar1), 3)
             last = _last_onset(folder / cfg["plus"]) or mus1
-            nbars = int(math.floor((last - b1) / bar_len + 0.1)) + 1
+            nbars = a.bars or int(math.floor((last - b1) / bar_len + 0.1)) + 1
             grid_cfg = {"bpm": round(bpm, 3), "bar1": b1, "meter": meter, "pickup_beats": pickup, "bars": nbars}
             report.append("tempo is steady: constant-tempo grid")
         else:
@@ -527,12 +549,10 @@ def cmd_grid(a):
             if abs(btf[pickup] - beats[i1]) > 1e-6:  # bar 1 must stay on the chosen downbeat
                 raise SystemExit("internal error: the moving-tempo grid moved bar 1; give the grid by hand")
             (gdir / "beats.txt").write_text("\n".join(f"{x:.4f}" for x in btf) + "\n", encoding="utf-8")
-            nbars = int((len(btf) - pickup) // meter)
+            nbars = a.bars or int((len(btf) - pickup) // meter)
             grid_cfg = {"beats_file": "grid/beats.txt", "meter": meter, "pickup_beats": pickup, "bars": nbars}
             report.append("WARNING: the tempo moves (rubato / tempo changes): the grid follows the measured beats "
                           "(grid/beats.txt). Check the click track carefully.")
-        if pickup:
-            report.append(f"the part starts {bar1 - part0:.2f} s before bar 1: {pickup}-beat pickup")
         key = _key_from(j)
         if key and not cfg.get("key"):
             cfg["key"] = key
@@ -606,15 +626,9 @@ def cmd_draft(a):
                  "(amt separate --part/--backing)")
     nj = folder / read_cfg(folder).get("work_dir", "work") / "notes.json"
     nj.unlink(missing_ok=True)  # never judge by an older run's notes
-    try:
-        extract.main(str(folder))
-    except Exception:  # noqa: BLE001
-        z = np.load(folder / read_cfg(folder).get("work_dir", "work") / "crepe_f0.npz")
-        if ((z["crepe_conf"] > 0.6) & np.isfinite(z["crepe_f0"])).sum() < 20:
-            raise SystemExit(no_melody)
-        raise
-    notes = json.loads(nj.read_text(encoding="utf-8")).get("notes", []) if nj.exists() else []
-    if not any(n.get("kind") == "mel" for n in notes):
+    extract.main(str(folder))  # its own errors are real errors: shown as they are
+    notes = json.loads(nj.read_text(encoding="utf-8")).get("notes", [])
+    if not any(n.get("kind") == "mel" for n in notes):  # a successful extraction without any melody
         raise SystemExit(no_melody)
     print("== score", flush=True)
     import sys as _s
@@ -714,7 +728,8 @@ def cmd_kit(a):
     brief = render_brief(folder, cfg, grid, refs, a.trusted)
     (ai / "BRIEF.md").write_text(brief, encoding="utf-8")
     print(f"wrote {rel(folder, ai / 'BRIEF.md')} and the inputs in {rel(folder, inp)}")
-    print(f"deliverable the agent writes: {rel(folder, ai / (slugify(cfg.get('title', 'song')) + '.ly'))}")
+    print(f"deliverable the agent writes: {rel(folder, ai / 'transcription.ly')}")
+    print(f"give the transcriber this AMT command prefix with its task: {launcher_cmd()}")
     return 0
 
 
@@ -728,8 +743,7 @@ def render_brief(folder, cfg, grid, refs, trusted=None):
     from .paths import PLUGIN
     tpl = (PLUGIN / "skills" / "music-transcriber" / "references" / "transcriber_brief.md").read_text(encoding="utf-8")
     inst = cfg["instrument"].get("name", "accordion")
-    title = cfg.get("title", "the song")
-    slug = slugify(title)
+    # no title and no absolute paths in the brief: SONG / AMT placeholders (the agent gets both with its task)
     key = cfg.get("key", "c")
     names = {"c": "C", "d": "D", "e": "E", "f": "F", "g": "G", "a": "A", "b": "B"}
     kname = (names[key[0].lower()] + key[1:].replace("-", "♭").replace("#", "♯")) + (" minor" if key[:1].islower() else " major")
@@ -751,12 +765,12 @@ def render_brief(folder, cfg, grid, refs, trusted=None):
         r = rel(folder, folder / p)
         return r if Path(r).is_absolute() else "SONG/" + r
     rep = {
-        "{{INSTRUMENT}}": inst, "{{TITLE}}": title, "{{STEM}}": in_song(cfg["stem"]),
+        "{{INSTRUMENT}}": inst, "{{STEM}}": in_song(cfg["stem"]),
         "{{BACKING}}": in_song(cfg["backing"]),
         "{{KEY}}": kname, "{{LYKEY}}": ly_key(key), "{{METER}}": f"{grid.meter}/4", "{{TEMPO}}": tempo, "{{PICKUP}}": pickup,
         "{{BARS}}": str(grid.bars), "{{FORM}}": form, "{{REFS}}": refl,
         "{{TRUSTED}}": f"The user trusts `{trusted}` most." if trusted else "Choose the references you find most useful.",
-        "{{AMT}}": launcher_cmd(), "{{SLUG}}": slug, "{{WHOLE}}": meter_w,
+        "{{SLUG}}": "transcription", "{{WHOLE}}": meter_w,
         "{{PARTIAL}}": f"`\\partial 4*{grid.pickup}` for the pickup measure, then " if grid.pickup else "",
         "{{GM}}": str(cfg["instrument"].get("gm_program", 21)),
     }
@@ -771,38 +785,96 @@ def cmd_import(a):
     from .s2s.grid import load_song
     cfg, grid = load_song(folder)
     ly = Path(a.ly) if a.ly else _latest_ly(folder)
-    sd0 = folder / "score"
-    sd0.mkdir(exist_ok=True)
+    # Everything is built in score.staging/ and published as one revision (score/revision.json) at the end:
+    # an interrupted import leaves the previous score folder, and its plus track, as they were.
+    stage = folder / "score.staging"
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir()
     try:  # it must compile before anything else changes
-        engines.lilypond(ly, sd0, formats=("pdf",))
+        engines.lilypond(ly, stage, formats=("pdf",))
     except RuntimeError as e:
         raise SystemExit(f"LilyPond could not compile {ly.name}:\n{str(e)[-1500:]}")
-    _sync_pickup(folder, ly)
-    cfg, grid = load_song(folder)
-    sd = folder / "score"
-    sd.mkdir(exist_ok=True)
-    import sys as _s
-    from .s2s import lyimport
-    argv = _s.argv
-    _s.argv = ["lyimport", str(folder), str(ly), str(sd)]
+    saved = _grid_backup(folder)
+    published = False
     try:
-        lyimport.main(str(folder), str(ly), str(sd)) if lyimport.main.__code__.co_argcount else lyimport.main()
+        _sync_pickup(folder, ly)
+        cfg, grid = load_song(folder)
+        import sys as _s
+        from .s2s import lyimport
+        argv = _s.argv
+        _s.argv = ["lyimport", str(folder), str(ly), str(stage)]
+        try:
+            lyimport.main()
+        finally:
+            _s.argv = argv
+        chords = folder / "chords" / "bars.json"
+        ch = json.loads(chords.read_text(encoding="utf-8")) if chords.exists() else None
+        from .s2s.notation import txt_to_musicxml
+        txt_to_musicxml(stage / "score.txt", stage / "score.musicxml", cfg, grid, chords=ch)
+        from .s2s import feel
+        _s.argv = ["feel", str(folder), str(stage / "score.musicxml"), str(stage / "score_with_feel.musicxml")]
+        try:
+            feel.main()
+        finally:
+            _s.argv = argv
+        # (LilyPond's own PDF of the transcriber's file was written by the compile check above)
+        ms_error = _musescore_files(folder, stage, cfg)
+        from .fp import content_id
+        rev = {"id": content_id(stage / "score_with_feel.musicxml").split(":")[1][:16] + f"-{int(time.time())}",
+               "ly": ly.name, "musescore_files": ms_error is None}
+        (stage / "revision.json").write_text(json.dumps(rev), encoding="utf-8")
+        _publish_score(folder, stage)
+        published = True
     finally:
-        _s.argv = argv
-    chords = folder / "chords" / "bars.json"
-    ch = json.loads(chords.read_text(encoding="utf-8")) if chords.exists() else None
-    from .s2s.notation import txt_to_musicxml
-    txt_to_musicxml(sd / "score.txt", sd / "score.musicxml", cfg, grid, chords=ch)
-    from .s2s import feel
-    _s.argv = ["feel", str(folder), str(sd / "score.musicxml"), str(sd / "score_with_feel.musicxml")]
-    try:
-        feel.main()
-    finally:
-        _s.argv = argv
-    # (LilyPond's own PDF of the transcriber's file was written by the compile check above)
-    _musescore_files(folder, sd, cfg)
-    print(f"score: {rel(folder, sd)} (score.mscz = for MuseScore; score_with_feel.mscz plays with the recording's timing)")
+        if not published:
+            _grid_restore(folder, saved)
+    if ms_error:
+        raise SystemExit(ms_error)
+    print(f"score: score/ (revision {rev['id']}; score.mscz = for MuseScore; score_with_feel.mscz plays with "
+          "the recording's timing)")
     return 0
+
+
+def _grid_backup(folder):
+    cfg = read_cfg(folder)
+    bf = cfg.get("grid", {}).get("beats_file")
+    files = [folder / "song.json"] + ([folder / bf] if bf else [])
+    return {f: f.read_bytes() for f in files if f.exists()}
+
+
+def _grid_restore(folder, saved):
+    for f, data in saved.items():
+        f.write_bytes(data)
+
+
+def _publish_score(folder, stage):
+    """score.staging/ -> score/ (the old one set aside first, then deleted)."""
+    import time as _t
+    live, old = folder / "score", folder / "score.old"
+    if old.exists():
+        shutil.rmtree(old, ignore_errors=True)
+    for _ in range(10):
+        try:
+            if live.exists():
+                os.replace(live, old)
+            os.replace(stage, live)
+            break
+        except PermissionError:  # Windows: a file in score/ is open in another program
+            _t.sleep(1.0)
+    else:
+        if old.exists() and not live.exists():
+            os.replace(old, live)
+        raise SystemExit("SCORE_IN_USE: a file in the score folder is open in another program (MuseScore, a PDF "
+                         "viewer?): close it and run `amt import` again")
+    shutil.rmtree(old, ignore_errors=True)
+
+
+def score_revision(folder):
+    try:
+        return json.loads((folder / "score" / "revision.json").read_text(encoding="utf-8")).get("id")
+    except (OSError, ValueError):
+        return None
 
 
 def _sync_pickup(folder, ly):
@@ -844,6 +916,8 @@ def _latest_ly(folder):
 
 
 def _musescore_files(folder, sd, cfg):
+    """The MuseScore files in SD; returns None, or the error message (the revision is then published
+    without them, so nothing older is left behind)."""
     from .playalong import styles
     spelling = cfg.get("chord_spelling", "standard")
     style = sd / "print.mss"
@@ -853,13 +927,13 @@ def _musescore_files(folder, sd, cfg):
             engines.mscore(["-S", style, "-o", sd / f"{name}.mscz", sd / f"{name}.musicxml"], timeout=600)
         engines.mscore(["-S", style, "-o", sd / "score_musescore.pdf", sd / "score.mscz"], timeout=600)
     except RuntimeError as e:
-        for f in ("score.mscz", "score_with_feel.mscz", "score_musescore.pdf"):  # never leave stale ones behind
-            if (sd / f).exists() and (sd / f).stat().st_mtime < (sd / "score.musicxml").stat().st_mtime:
-                (sd / f).unlink()
+        for f in ("score.mscz", "score_with_feel.mscz", "score_musescore.pdf"):
+            (sd / f).unlink(missing_ok=True)
         if "MUSESCORE_OPEN" in str(e):
-            raise SystemExit("MUSESCORE_OPEN: the score was imported, but the MuseScore files need MuseScore closed: "
-                             "close it and run `amt import` again")
-        raise SystemExit(f"MuseScore export failed: {str(e)[:300]}")
+            return ("MUSESCORE_OPEN: the score was imported, but the MuseScore files need MuseScore closed: "
+                    "close it and run `amt import` again")
+        return f"MuseScore export failed (the score was imported without the MuseScore files): {str(e)[:300]}"
+    return None
 
 
 def cmd_open(a):
@@ -877,12 +951,11 @@ def cmd_open(a):
 # --- plus: MuseScore's playback of the feel score over the backing -------------------------------
 def cmd_plus(a):
     folder = song_path(a.song)
-    sd = folder / "score"
-    xml = sd / "score_with_feel.musicxml"
-    mscz = sd / "score_with_feel.mscz"
-    if not xml.exists():
+    src = plus_source(folder)
+    if src is None:
         raise SystemExit("import the score first (amt import)")
-    src = mscz if mscz.exists() and mscz.stat().st_mtime >= xml.stat().st_mtime else xml
+    if score_revision(folder) is None:
+        raise SystemExit("the score folder was made by an older version: run `amt import SONG` again first")
     vd = folder / "video"
     vd.mkdir(exist_ok=True)
     plus, stamp = vd / "plus.mp3", vd / "plus.json"
@@ -904,34 +977,55 @@ def cmd_plus(a):
     finally:
         _s.argv = argv
     tmp.replace(plus)  # published only after the mix and its encoding succeeded
+    if plus_key(folder) != key:  # the score or a mix input changed while this ran: do not vouch for it
+        raise SystemExit("the score, stems or grid changed while the plus track was made: run `amt plus` again")
     stamp.write_text(json.dumps(dict(key, gain=a.gain)), encoding="utf-8")
     print(f"plus track: {rel(folder, plus)}")
     return 0
 
 
+def plus_source(folder):
+    """The file MuseScore plays for the plus track: the revision's feel .mscz (if it was exported), else
+    its feel MusicXML; None before the first import."""
+    sd = folder / "score"
+    if not (sd / "revision.json").exists() and not (sd / "score_with_feel.musicxml").exists():
+        return None
+    for f in (sd / "score_with_feel.mscz", sd / "score_with_feel.musicxml"):
+        if f.exists():
+            return f
+    return None
+
+
+PLUS_KEYS = ("revision", "source", "source_id", "stem", "backing", "grid")
+
+
 def plus_key(folder):
-    """What video/plus.mp3 was made from: the feel score, the backing and the grid."""
+    """What video/plus.mp3 is made from: the score revision, the exact file MuseScore plays, the stem (sets
+    the level), the backing and the grid. The gain is recorded beside it."""
     from .fp import content_id
     cfg = read_cfg(folder)
-    xml = folder / "score" / "score_with_feel.musicxml"
+    src = plus_source(folder)
     g = dict(cfg.get("grid", {}))
     if "beats_file" in g and (folder / g["beats_file"]).exists():
         g["beats"] = content_id(folder / g["beats_file"])
-    return {"score": content_id(xml) if xml.exists() else None,
-            "backing": content_id(folder / cfg["backing"]) if cfg.get("backing") else None,
+
+    def cid(k):
+        return content_id(folder / cfg[k]) if cfg.get(k) and (folder / cfg[k]).exists() else None
+    return {"revision": score_revision(folder), "source": src.name if src else None,
+            "source_id": content_id(src) if src else None, "stem": cid("stem"), "backing": cid("backing"),
             "grid": g}
 
 
 def plus_fresh(folder):
-    """True if video/plus.mp3 exists and was made from the current score, backing and grid."""
+    """True if video/plus.mp3 exists and was made from the current score revision and mix inputs."""
     plus, stamp = folder / "video" / "plus.mp3", folder / "video" / "plus.json"
-    if not plus.exists() or not stamp.exists():
+    if not plus.exists() or not stamp.exists() or score_revision(folder) is None:
         return False
     try:
         old = json.loads(stamp.read_text(encoding="utf-8"))
     except ValueError:
         return False
-    return {k: old.get(k) for k in ("score", "backing", "grid")} == plus_key(folder)
+    return {k: old.get(k) for k in PLUS_KEYS} == plus_key(folder)
 
 
 # --- video -------------------------------------------------------------------------------------
@@ -983,27 +1077,30 @@ def cmd_video(a):
 
 
 def cmd_video_bar(a):
-    """A time in a video -> the bar (video bar number and score bar number), from the video's own timing."""
+    """A time in a video -> the bar (video bar number and score bar number), from that video's own timing
+    (VIDEO.timing.json, written beside each finished render, on the video's clock)."""
     folder = song_path(a.song)
-    vs = folder / "video" / "song"
-    tj = vs / "timing.json"
-    if not tj.exists():
-        raise SystemExit("no video yet: run `amt video` first")
-    timing = json.loads(tj.read_text(encoding="utf-8"))
-    off = json.loads((vs / "amt.json").read_text(encoding="utf-8")).get("bar_offset", 0) if (vs / "amt.json").exists() else 0
-    parts = [float(x) for x in str(a.time).replace(",", ".").split(":")]
+    vd = folder / "video"
+    if a.video:
+        v = Path(a.video)
+        v = v if v.exists() else vd / v.name
+        side = v.with_suffix(".timing.json")
+        if not side.exists():
+            raise SystemExit(f"no timing for {v.name} (render it again with `amt video`)")
+    else:  # the newest finished video
+        sides = sorted(vd.glob("*.timing.json"), key=lambda p: p.stat().st_mtime) if vd.exists() else []
+        if not sides:
+            raise SystemExit("no finished video yet: run `amt video` first")
+        side = sides[-1]
+        v = side.with_name(side.name[:-len(".timing.json")] + ".mp4")
+    timing = json.loads(side.read_text(encoding="utf-8"))
+    off = timing.get("bar_offset", 0)
     t = 0.0
-    for x in parts:  # 83.5, 1:23.5 or 0:01:23
-        t = t * 60 + x
-    start = 0.0
-    if a.draft:  # a draft video starts 1 s before its first bar (at 0 s when it starts at bar 1)
-        d0 = int(a.draft.split("-")[0])
-        first = next((b for b in timing["bars"] if b["n"] == d0), None)
-        if first is None:
-            raise SystemExit(f"the video has no bar {d0}")
-        start = 0.0 if d0 == 1 else max(first["t0"] - 1.0, 0.0)
-    ts = t + start
+    for x in str(a.time).replace(",", ".").split(":"):  # 83.5, 1:23.5 or 0:01:23
+        t = t * 60 + float(x)
+    ts = t
     bars = timing["bars"]
+    print(f"video: {v.name}")
     if ts < bars[0]["t0"]:
         print(f"{t:.2f} s in the video is before bar 1 (the count-in)")
         return 0

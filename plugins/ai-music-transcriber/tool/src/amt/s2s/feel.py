@@ -105,6 +105,11 @@ def insert_tempos(src, dst, tempos, grid):
         bar = grid.bar_of_beat(b + 1e-6)
         want.setdefault(bar, []).append((Fraction(b - grid.bar_start_beat(bar)).limit_denominator(96), bpm))
     divisions, placed = None, 0
+
+    def move(tag, beats):
+        e = ET.Element(tag)
+        ET.SubElement(e, "duration").text = str(int(round(beats * divisions)))
+        return e
     for meas in part.findall("measure"):
         n = int(meas.get("number"))
         d = meas.find("attributes/divisions")
@@ -113,18 +118,38 @@ def insert_tempos(src, dst, tempos, grid):
         if n not in want:
             continue
         pos, todo, items, new = Fraction(0), sorted(want[n]), list(meas), []
+        inside = []  # (offset, bpm) inside the voice-1 note just passed: placed after it (and its chord notes)
+        end = None
+
+        def flush_inside():
+            # cursor at `end`: step back to the mark's moment, place it, step forward again
+            nonlocal inside
+            for off, bpm in inside:
+                back = end - off
+                new.extend([move("backup", back), tempo_dir(bpm), move("forward", back)])
+            inside = []
         for el in items:
+            is_chord_note = el.tag == "note" and el.find("chord") is not None
+            if inside and not is_chord_note:
+                flush_inside()
             if el.tag == "note" and el.find("grace") is None and el.find("chord") is None:
                 if el.findtext("voice", "1") == "1":
                     while todo and todo[0][0] <= pos + Fraction(1, 96):
                         new.append(tempo_dir(todo.pop(0)[1]))
                         placed += 1
-                    pos += Fraction(int(el.findtext("duration", "0")), divisions)
+                    dur = Fraction(int(el.findtext("duration", "0")), divisions)
+                    end = pos + dur
+                    while todo and todo[0][0] < end - Fraction(1, 96):  # a tempo change inside a held note
+                        inside.append(todo.pop(0))
+                        placed += 1
+                    pos = end
             elif el.tag == "backup":
                 pos -= Fraction(int(el.findtext("duration", "0")), divisions)
             elif el.tag == "forward":
                 pos += Fraction(int(el.findtext("duration", "0")), divisions)
             new.append(el)
+        if inside:
+            flush_inside()
         new += [tempo_dir(bpm) for _, bpm in todo]
         placed += len(todo)
         for el in items:
@@ -136,12 +161,12 @@ def insert_tempos(src, dst, tempos, grid):
 
 
 def tempo_points(grid, anchors, min_gap=0.25):
-    """(score beat, seconds) points the playback must hit: the beat grid at every bar line, refined by
-    the note anchors. A bar line within a bar of an anchor gives way to the anchors (they carry the
+    """(score beat, seconds) points the playback must hit: the measured beat grid at every beat, refined
+    by the note anchors. A beat within a bar of an anchor gives way to the anchors (they carry the
     player's timing); elsewhere (no matches, before the first or after the last match, long gaps) the
-    grid's own tempo, including its tempo changes, is followed."""
-    first = 0 if grid.pickup else 1
-    bar_pts = [(float(grid.bar_start_beat(n)), float(grid.bar_time(n))) for n in range(first, grid.bars + 2)]
+    grid's own beat times, including tempo changes inside a bar, are followed."""
+    last = grid.bar_start_beat(grid.bars + 1)
+    bar_pts = [(float(b), float(grid.time_of(b))) for b in range(0, last + 1)]
     abeats = sorted(b for b, _ in anchors)
     import bisect
 

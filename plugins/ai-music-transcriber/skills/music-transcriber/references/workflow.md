@@ -47,9 +47,10 @@ Fixes after their ear check:
 - the part starts before bar 1 (an upbeat): `--pickup <beats>`
 - a manual grid needs `--bpm` and `--bar1` together (`--bars` if the automatic count, up to the last
   clear attack, is wrong).
-A correction keeps the meter and pickup of the previous grid (the report says "kept from the previous
-grid"); give `--meter` / `--pickup` again only to change them. A plain `AMT grid SONG` (no options) detects
-everything afresh.
+A re-run or correction keeps the meter, pickup and bar count of the previous grid (the bar count only if
+the tempo and meter stay; the report says "kept from the previous grid"); give `--meter` / `--pickup` /
+`--bars` again only to change them, or `--redetect` to detect everything afresh (e.g. after a new
+separation).
 To find bar 1 by ear yourself: `AMT tool view SONG 1 2` shows onsets and loudness per 16th (it works right
 after the grid; the pitch line appears only after `draft`).
 The meter: 2/4–6/4 work everywhere (score, MuseScore, videos). The beat model sometimes counts a waltz in
@@ -83,8 +84,8 @@ grid change. If you know the form (intro/verses/choruses), put it in `song.json 
 ## 7. the transcriber agent
 One agent, whole song, model opus, max effort (the plugin's `transcriber` agent has that set). First
 round without any of the player's comments. Corrections later go to the same agent (SendMessage). The
-deliverables: `ai/<slug>.ly`, `ai/NOTES.md`, `ai/sections.json`. If the agent's session is lost, start a
-new transcriber with: "Read BRIEF.md; your previous version is ai/<slug>.ly with ai/NOTES.md; the player's
+deliverables: `ai/transcription.ly`, `ai/NOTES.md`, `ai/sections.json`. If the agent's session is lost, start a
+new transcriber with: "Read SONG/ai/BRIEF.md (AMT = the tool prefix); your previous version is ai/transcription.ly with ai/NOTES.md; the player's
 corrections: …; revise it."
 
 ## 8. import / plus / video
@@ -92,9 +93,12 @@ corrections: …; revise it."
   chords), `score/score_with_feel.musicxml` (+ `.mscz`: hidden tempo marks so MuseScore plays with the
   recording's timing; hide the grey marks in MuseScore with View → Show → Show invisible), `score/*.pdf`.
   If the LilyPond file uses a different pickup than the grid, fix the grid (`AMT grid … --pickup`) first.
+  Everything is built in `score.staging/` and replaces `score/` only when the whole import worked, as one
+  revision (`score/revision.json`); an interrupted import leaves the previous score as it was.
 - `AMT plus SONG [--gain 0.8]` → `video/plus.mp3`: MuseScore renders the feel score, placed on the song's
-  clock and mixed with the backing. `video/plus.json` records which score, backing and grid it was made
-  from; `video` refuses an outdated plus track (PLUS_STALE).
+  clock and mixed with the backing. `video/plus.json` records what it was made from (score revision, the
+  exact file MuseScore played, stem, backing, grid, gain); `video` refuses an outdated plus track
+  (PLUS_STALE).
 - `AMT video SONG [--draft A-B] [--only minus|plus]` → `video/<title>_<instrument>_minus.mp4`, `_plus.mp4`,
   `<title>_<instrument>.pdf`. 1920×1080 H.264 High@L4.0 + AAC 44.1 kHz (plays on Samsung tablets; Level 5
   does not). An upbeat (pickup) with notes becomes a full first bar in the video (VIDEO_BAR_OFFSET 1: video
@@ -104,8 +108,8 @@ corrections: …; revise it."
 
 ## Video time → bar
 The video shows bar numbers. If the user gives a time in the video: `AMT video-bar SONG 1:23` (add
-`--draft A-B` if it was a draft video made with `--draft A-B`) prints the video bar, the beat and the score
-bar. It reads the video's own timing (`video/song/timing.json`: the audio is delayed for the count-in when
+`--video FILE.mp4` for a video other than the newest one) prints the video bar, the beat and the score
+bar. It reads that video's own timing (`<video>.timing.json`, written beside each finished render: the audio is delayed for the count-in when
 the song starts early or with a pickup, and a pickup with notes shifts the video's bar numbers by one), so
 do not compute it from the grid by hand. `AMT tool bars SONG A B` prints what was detected in those bars.
 

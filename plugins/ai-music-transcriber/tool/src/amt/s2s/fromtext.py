@@ -127,7 +127,7 @@ def main():
         for el in new:
             meas.append(el)
     tree.write(od / "score_tempo.musicxml", encoding="UTF-8", xml_declaration=True)
-    print(f"wrote {od}/score.musicxml, quantized.mid ({len(used)} of {len(ev)} written notes matched to the "
+    print(f"wrote {od / 'score.musicxml'}, quantized.mid ({len(used)} of {len(ev)} written notes matched to the "
           f"recording), score_tempo.musicxml ({placed} hidden tempo marks)")
 
 

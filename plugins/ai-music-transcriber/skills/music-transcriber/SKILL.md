@@ -65,8 +65,9 @@ do when something looks wrong). In short:
    If it prints a NOTE about the 10-minute limit, tell the user before step 1 (see "Without MVSep" in workflow.md).
 1. **Separate** the part from the backing with MVSep (their own free mvsep.com account).
    - First ask once whether the user already has the part and the backing as separate files, or the minus
-     (the same recording without their part): then nothing is uploaded (`--part/--backing` or `--minus`,
-     see workflow.md). Otherwise say plainly that the recording is uploaded to mvsep.com for the separation.
+     (the same recording without their part): then the recording is not sent to MVSep (`--part/--backing`
+     or `--minus`, see workflow.md); Claude still reads the detected notes and scores later, as below.
+     Otherwise say plainly that the recording is uploaded to mvsep.com for the separation.
    - `AMT mvsep-token` checks the saved token. If it prints NO_TOKEN, ask the user to get their key:
      «Нужен ваш ключ MVSep. Откройте сайт mvsep.com, войдите в свой аккаунт и откройте страницу
      https://mvsep.com/ru/full_api — там написан ваш API-ключ (длинная строка). Скопируйте его.
@@ -104,7 +105,9 @@ do when something looks wrong). In short:
 7. **AI transcription** (the step that makes the score good). Launch ONE agent for the whole song:
    the plugin's `transcriber` agent (Agent tool, subagent_type `ai-music-transcriber:transcriber`; if
    that type is not available, a general-purpose agent with model `opus` and effort `max`), prompt:
-   `Read <song folder>/ai/BRIEF.md and do the task it describes.` It runs about 30–90 minutes; tell
+   `Read <song folder>/ai/BRIEF.md and do the task it describes. AMT = <the AMT prefix above, with the
+   real path>` (the brief writes the tool command as `AMT` and the song folder as `SONG`; `kit` also prints
+   the prefix). It runs about 30–90 minutes; tell
    the user. Never split the song between agents, never add your own per-bar hints to the first round.
    **Remember the agent's id**: every later correction goes to the same agent (SendMessage), which
    keeps its context.
@@ -122,7 +125,7 @@ do when something looks wrong). In short:
    скажите словами, что не так — номер такта (он виден на экране) или время в видео.» The user can also
    look at the score in MuseScore (`AMT open "<song>"`).
 10. **Corrections:** turn their words into precise notes: bar numbers (a time in the video:
-    `AMT video-bar "<song>" <m:ss> [--draft A-B]` prints the video bar and the score bar), what the user
+    `AMT video-bar "<song>" <m:ss> [--video "<file name>"]` prints the video bar and the score bar), what the user
     hears vs what is written. Send them **in English** to the same transcriber agent with SendMessage: "The
     player reviewed the score. Bar 13: ... Fix these in <file>.ly, check with the tools, and update
     NOTES.md." When it is done: `AMT import "<song>"`, `AMT plus "<song>"`, `AMT video "<song>"` again.
@@ -132,7 +135,8 @@ do when something looks wrong). In short:
 
 ## What goes where (tell the user once, in plain words, before step 1)
 - **mvsep.com** receives the recording (and the pass-2 remainder) for the separation, under the user's own
-  account. Nothing is uploaded there when the user gives their own stems or minus.
+  account. Nothing goes to MVSep when the user gives their own stems or minus (Claude still reads the
+  derived material below).
 - **Claude** (and so Anthropic, the model provider) reads, as part of this conversation, what you and the
   transcriber agent look at: the detected notes, chords, reference scores, the score text and the
   messages. That is how the transcription works.

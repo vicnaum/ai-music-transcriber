@@ -125,14 +125,23 @@ def check_token(tok):
     return True, "token OK" + (f" ({', '.join(f'{k}: {v}' for k, v in info.items())})" if info else "")
 
 
-def _premium(tok):
-    """True / False from the account endpoint; None if it cannot be told."""
+def _premium(tok, minutes=0.0):
+    """Can this account process MINUTES of audio above the free limits? True / False from the account
+    endpoint (premium spending switched on AND enough premium minutes left); None if it cannot be told."""
     try:
         j = _requests().get(f"{API}/app/user", params={"api_token": tok}, timeout=30).json()
-        d = j.get("data") if isinstance(j, dict) else None
-        return bool(d.get("premium_enabled")) if isinstance(d, dict) and "premium_enabled" in d else None
     except Exception:  # noqa: BLE001
         return None
+    d = j.get("data") if isinstance(j, dict) else None
+    if not isinstance(d, dict) or "premium_enabled" not in d:
+        return None
+    if not d.get("premium_enabled") or str(d.get("premium_enabled")) == "0":
+        return False
+    try:
+        left = float(d["premium_minutes"])
+    except (KeyError, TypeError, ValueError):
+        return None  # spending is on, the balance is not reported: let MVSep decide
+    return left >= minutes
 
 
 def _check_free_limits(tok, audio: Path):
@@ -144,11 +153,12 @@ def _check_free_limits(tok, audio: Path):
         secs = 0.0
     if secs <= FREE_MAX_SECONDS and mb <= FREE_MAX_MB:
         return
-    if _premium(tok) is not False:  # premium, or the account could not be checked: let MVSep decide
+    if _premium(tok, secs / 60) is not False:  # premium with minutes left, or unknown: let MVSep decide
         return
     raise SystemExit(f"MVSEP_LIMIT: this upload is {secs / 60:.1f} min and {mb:.0f} MB; MVSep's free plan accepts at "
-                     f"most {FREE_MAX_SECONDS // 60} min and {FREE_MAX_MB} MB per file. Options: a premium MVSep "
-                     "account; stems separated elsewhere (amt separate SONG --part P --backing B); the minus "
+                     f"most {FREE_MAX_SECONDS // 60} min and {FREE_MAX_MB} MB per file, and this account has no "
+                     "premium minutes switched on for it. Options: premium minutes on mvsep.com (with premium "
+                     "spending enabled); stems separated elsewhere (amt separate SONG --part P --backing B); the minus "
                      "(amt separate SONG --minus FILE); or a shorter recording")
 
 
@@ -170,6 +180,25 @@ def _safe_name(name):
     if not base or base in (".", "..") or ":" in base:
         raise SystemExit("MVSep returned an unexpected file name")
     return base
+
+
+MVSEP_STATUSES = {"waiting", "processing", "distributing", "merging", "done", "failed", "not_found"}
+
+
+def _status_problem(g, http):
+    """None if G is a well-formed /separation/get reply, else what is wrong with it (counted as an error)."""
+    if not isinstance(g, dict) or not isinstance(g.get("status"), str):
+        return f"an unexpected reply (HTTP {http})"
+    st = g["status"]
+    if st not in MVSEP_STATUSES:
+        return f"an unknown job status {st[:40]!r} (HTTP {http})"
+    if st == "done":
+        d = g.get("data")
+        files = d.get("files") if isinstance(d, dict) else None
+        if not isinstance(files, list) or not files or not all(
+                isinstance(f, dict) and isinstance(f.get("url") or f.get("link"), str) for f in files):
+            return f"a 'done' reply without its result files (HTTP {http})"
+    return None
 
 
 def run_job(tok, sep_type, audio: Path, out: Path, fmt="2", log=print):
@@ -220,8 +249,8 @@ def run_job(tok, sep_type, audio: Path, out: Path, fmt="2", log=print):
             g = r.json() if r.status_code < 500 else None
             if g is None:
                 why = f"HTTP {r.status_code}"
-            elif not isinstance(g, dict) or not isinstance(g.get("status"), str):
-                why = f"an unexpected reply (HTTP {r.status_code})"
+            else:
+                why = _status_problem(g, r.status_code)
         except Exception as e:  # noqa: BLE001
             why = _http_error(e)
         if why:  # a network problem or a service error: retry a bounded number of times in a row
@@ -245,7 +274,7 @@ def run_job(tok, sep_type, audio: Path, out: Path, fmt="2", log=print):
         raise SystemExit(f"MVSep job {st}; run the same command again to retry")
     names = []
     from urllib.parse import urlparse
-    for fobj in g["data"].get("files", []):
+    for fobj in g["data"]["files"]:
         url = fobj.get("url") or fobj.get("link") or ""
         u = urlparse(url)
         if u.scheme != "https" or not any(u.hostname == hst or (u.hostname or "").endswith("." + hst) for hst in DOWNLOAD_HOSTS):

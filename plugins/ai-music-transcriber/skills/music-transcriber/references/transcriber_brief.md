@@ -1,4 +1,4 @@
-# Transcribe the {{INSTRUMENT}} part of "{{TITLE}}" as a proper score
+# Transcribe the {{INSTRUMENT}} part of this recording as a proper score
 
 You are a professional music transcriber and arranger with strong music theory. Write the definitive
 score of the {{INSTRUMENT}} part of this recording, for a professional {{INSTRUMENT}} player to read
@@ -23,6 +23,8 @@ second voice) when the music needs them. There is no limit on the length of your
 ## The recording
 `SONG` below stands for the song folder: the folder that contains the `ai/` folder this brief is in
 (you were given the brief's path). Write its full path wherever `SONG` appears in a command or a path.
+`AMT` stands for the tool's command prefix you were given with your task (`uv run --no-project --python
+3.12 "<plugin folder>/tool/amt.py"`); write it out in full in every command.
 - The {{INSTRUMENT}} alone (separated stem): `{{STEM}}`
 - The backing track (everything else): `{{BACKING}}`
 - Song facts:
@@ -39,7 +41,7 @@ second voice) when the music needs them. There is no limit on the length of your
 - `inputs/recording_notes_per_bar.md`: the same notes as a per-bar table with beat positions and chords.
 - `inputs/recording_notes_raw.mid`: the same as MIDI (real timing and velocities).
 - `inputs/backing_transcribed.mid`: an automatic transcription of the backing (bass, chords). Use it for
-  harmony and phrasing; `{{AMT}} tool midi-dump "SONG" "SONG/ai/inputs/backing_transcribed.mid" 1 8`
+  harmony and phrasing; `AMT tool midi-dump "SONG" "SONG/ai/inputs/backing_transcribed.mid" 1 8`
   prints it bar by bar.
 - `inputs/chords_per_bar.json`: chords per bar (half-bar resolution), detected from the backing.
 - `inputs/automatic_score.musicxml` and `.ly`: our automatic pipeline's score of the stem. Faithful in
@@ -53,7 +55,7 @@ second voice) when the music needs them. There is no limit on the length of your
   {{TRUSTED}} `SONG/refs/refs_dump.txt` has them as text (chords + top line per measure).
 
 ## Tools (ready-made; all positions are bar/beat on the song's grid; bar 0 = the pickup)
-Run them as `{{AMT}} tool NAME "SONG" ...` (in PowerShell or bash):
+Run them as `AMT tool NAME "SONG" ...` (in PowerShell or bash):
 - `grid-check` — is the grid right? backing onsets vs the grid per 8-bar block (constant lag / drift)
 - `offsets` — where melody onsets sit vs the 8th / 16th / triplet grids: "8ths or triplets?", how laid back
 - `bars A B` — the detected notes per bar; `view A B` — pitch runs, onset peaks, loudness per 16th
@@ -71,9 +73,9 @@ Run them as `{{AMT}} tool NAME "SONG" ...` (in PowerShell or bash):
   only the worst bars, draws overlay images for them (`check/`) and writes mp3s to listen to (your score
   with the backing, alone, and original-left / score-right).
 - `render your.ly PREFIX` — just the audio renders.
-Also available: `lilypond` and `musicxml2ly` (`{{AMT}} doctor` shows their paths), and your own Python
+Also available: `lilypond` and `musicxml2ly` (`AMT doctor` shows their paths), and your own Python
 scripts (music21, pretty_midi, librosa, numpy, soundfile, matplotlib are installed) run with
-`{{AMT}} py script.py ARGS`. The tools above cover most needs. Put your scratch files in `ai/work/`.
+`AMT py script.py ARGS`. The tools above cover most needs. Put your scratch files in `ai/work/`.
 
 ## Methods that produced the best score so far (suggestions, not rules)
 1. Read everything first: the per-bar table, chords, all references, the automatic draft.

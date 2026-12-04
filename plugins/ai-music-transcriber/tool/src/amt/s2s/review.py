@@ -268,7 +268,7 @@ def main():
             .replace("__PREVAUD__", _html.escape(a.prev_audio_label or a.prev))
             .replace("__TITLE__", _html.escape(cfg.get("title", ""))))
     (rd / "index.html").write_text(page, encoding="utf-8")
-    print(f"wrote {rd}/index.html  (focus: {len(focus)} bars)")
+    print(f"wrote {rd / 'index.html'}  (focus: {len(focus)} bars)")
 
 
 if __name__ == "__main__":

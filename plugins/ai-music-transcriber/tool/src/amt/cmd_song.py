@@ -34,6 +34,8 @@ def add_args(p, name):
         p.add_argument("--meter", type=int)
         p.add_argument("--pickup", type=int)
         p.add_argument("--bars", type=int)
+        p.add_argument("--redetect", action="store_true",
+                       help="ignore the previous grid's meter, pickup and bar count (detect everything afresh)")
     elif name == "draft":
         p.add_argument("--version", default="auto")
         p.add_argument("--no-audio", action="store_true")
@@ -54,7 +56,7 @@ def add_args(p, name):
         p.add_argument("--only", choices=["minus", "plus"])
     elif name == "video-bar":
         p.add_argument("time", help="time in the video: seconds (83.5) or m:ss (1:23)")
-        p.add_argument("--draft", help="the video is a draft of bars A-B (as given to `amt video --draft`)")
+        p.add_argument("--video", help="which video (file name in video/; default: the newest one rendered)")
 
 
 def run(args):
