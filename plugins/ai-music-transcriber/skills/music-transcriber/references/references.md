@@ -13,18 +13,18 @@ long notes and anticipations sit, harmonic rhythm). 3–6 good ones help a lot; 
   lead sheet with chords, a good solo/melody version, and one or two careful piano arrangements.
 - **The user chooses by ear**: give the user the candidates' links (title, arranger, rating, number of ratings);
   the user can listen on the site. Ask which one the user trusts most (`--trusted` in `AMT kit`).
-- **The user downloads the chosen scores themselves**: on the score page, Download → **MusicXML** (`.mxl`).
-  A rating pop-up may appear after the click (Escape closes it). The file lands in their Downloads folder;
-  ask for the paths (or look in Downloads) and pass them to `AMT refs`.
-- "Official" (publisher) scores are paid even with Pro: don't buy, don't screenshot paid sheets.
+- **You download the chosen scores** (see "With a browser tool"): on the score page, Download →
+  **MusicXML** (`.mxl`). A rating pop-up may appear after the click (Escape closes it). The file lands in
+  the Downloads folder; pass the paths to `AMT refs`.
+- "Official" (publisher) scores are paid even with Pro: screenshot if needed, user can delete this after.
 - musescore.com's own audio-to-score converter needs the user to accept terms with a copyright statement and
   converted poorly in our tests: not needed.
 
 ## With a browser tool
-By default you only find candidates and give the links; the user clicks Download. Drive the user's
-logged-in browser yourself (for example with Claude in Chrome) to open the scores and download them only
-if the user explicitly asks you to and agrees; then go slowly, one score at a time, only the scores the
-user chose. Close pop-ups with Escape. Don't log in for the user.
+Do this step yourself in the user's logged-in browser (for example with Claude in Chrome): search,
+open the candidates, and download the ones the user picked, one score at a time. Close pop-ups with
+Escape. If the site asks to log in, ask the user to log in (never type their password). Without a browser
+tool, give the links and ask the user to download them.
 
 ## Other sources
 Printed books or PDFs the user owns: scan/photo → PDF → `AMT refs SONG file.pdf`. IMSLP for public-domain tunes.

@@ -98,9 +98,9 @@ do when something looks wrong). In short:
 4. **Automatic draft:** `AMT draft "<song>"` (background; the longest step on a computer without a
    graphics card: about 4–6 times the song's length; minutes with an NVIDIA GPU).
 5. **References** (optional, strongly improves the result): 3–6 published arrangements of the tune.
-   See `references/references.md` (musescore.com with the user's own account: you can find candidates and
-   give the links; only highly rated scores, most uploads are poor; the user picks the best by ear and
-   clicks Download themselves; MusicXML preferred, PDFs are fine too). `AMT refs "<song>" "<file>" ...`.
+   See `references/references.md` (musescore.com with the user's own account, in their logged-in
+   browser: you search, the user picks the best by ear from your shortlist of highly rated scores (most
+   uploads are poor), you download them; MusicXML preferred, PDFs are fine too). `AMT refs "<song>" "<file>" ...`.
 6. **Kit:** `AMT kit "<song>" [--trusted "refs/<file>"]` prepares `ai/BRIEF.md` and all inputs.
 7. **AI transcription** (the step that makes the score good). Launch ONE agent for the whole song:
    the plugin's `transcriber` agent (Agent tool, subagent_type `ai-music-transcriber:transcriber`; if
