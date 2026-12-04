@@ -25,6 +25,10 @@ from . import engines, tools
 from .paths import songs_dir
 from .s2s.grid import Grid, load_config
 
+LY_MIDI = {  # GM program -> LilyPond midiInstrument name
+    21: "accordion", 0: "acoustic grand", 24: "acoustic guitar (nylon)", 40: "violin", 73: "flute",
+    65: "alto sax", 56: "trumpet", 71: "clarinet", 52: "choir aahs", 19: "church organ",
+}
 INSTRUMENTS = {  # name -> GM program, typical written range of the melody hand (MIDI)
     "accordion": (21, 55, 98), "bayan": (21, 55, 98), "piano": (0, 48, 100), "guitar": (24, 40, 88),
     "violin": (40, 55, 103), "flute": (73, 60, 98), "saxophone": (65, 49, 89), "trumpet": (56, 54, 86),
@@ -116,6 +120,7 @@ def cmd_new(a):
     inst = a.instrument.lower()
     prog, lo, hi = INSTRUMENTS.get(inst, (21, 55, 98))
     cfg = {"title": title, "artist": a.artist or "", "plus": rel(folder, dst),
+           "chord_spelling": getattr(a, "chord_spelling", None) or "standard",
            "instrument": {"name": inst, "gm_program": prog, "lowest": None, "highest": None,
                           "comment": "melody range; set automatically by `amt draft` unless given here"},
            "harmony": {"max_voices": 2, "min_interval": 3, "max_interval": 9},
@@ -632,7 +637,7 @@ def cmd_kit(a):
         _s.argv = argv
     from .kit import commands as kc
     kc.passthrough(["skeleton", str(folder), str(ai / "skeleton.ly"),
-                    "--instrument", {21: "accordion", 0: "acoustic grand"}.get(cfg["instrument"].get("gm_program", 21), "accordion")])
+                    "--instrument", LY_MIDI.get(cfg["instrument"].get("gm_program", 21), "accordion")])
     refs = sorted(p for p in (folder / "refs").glob("*") if p.suffix.lower() in (".mxl", ".musicxml", ".xml", ".pdf", ".ly")) \
         if (folder / "refs").exists() else []
     brief = render_brief(folder, cfg, grid, refs, a.trusted)
@@ -765,7 +770,7 @@ def _latest_ly(folder):
 
 def _musescore_files(folder, sd, cfg):
     from .playalong import styles
-    spelling = cfg.get("chord_spelling", "german")
+    spelling = cfg.get("chord_spelling", "standard")
     style = sd / "print.mss"
     style.write_text(styles.print_style(spelling), encoding="utf-8")
     try:

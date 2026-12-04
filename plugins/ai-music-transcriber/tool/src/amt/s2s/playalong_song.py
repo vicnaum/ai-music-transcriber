@@ -105,9 +105,9 @@ def main():
             sections.append(dict(name=name.strip(), first=f, last=l))
     song = {"format": "playalong-song/0.2", "title": cfg.get("title", "").split(" — ")[0], "artist": a.artist,
             "instrument": cfg.get("instrument", {}).get("name", ""), "key": a.key, "score": "score.musicxml",
-            "audio": audio, "sections": sections, "chord_spelling": "german", "video": {"size": [1920, 1080]},
+            "audio": audio, "sections": sections, "chord_spelling": cfg.get("chord_spelling", "standard"), "video": {"size": [1920, 1080]},
             "plus": {"program": int(cfg.get("instrument", {}).get("gm_program", 21))},
-            "arrangement": "accordion part transcribed from the recording (stem2score + AI transcriber, LilyPond), "
+            "arrangement": f"{cfg.get('instrument', {}).get('name', 'solo')} part transcribed from the recording (stem2score + AI transcriber, LilyPond), "
                            "written as it sounds; chords detected from the backing track"}
     json.dump(song, open(out / "song.json", "w"), indent=1, ensure_ascii=False)
     print("wrote", out)

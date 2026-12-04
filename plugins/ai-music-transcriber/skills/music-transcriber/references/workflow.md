@@ -17,13 +17,13 @@ trumpet|clarinet|voice|organ] [--dir FOLDER]` copies the recording to `input/ori
   (+ mp3). Jobs are remembered in `stems/mvsep/`; re-running resumes. Free accounts allow one job at a
   time and about 50 a day; each job takes ~2–5 minutes plus the queue.
 - `--passes 1` for a quick single pass.
-- **He already has the minus** (the same recording without his part, sample-aligned, e.g. the studio
+- **The user already has the minus** (the same recording without their part, sample-aligned, e.g. the studio
   backing the plus was made from): `AMT separate SONG --minus "<minus file>"` subtracts it (part = plus −
   minus after aligning time and level). The tool reports how well they cancel; if they do not (a
   different recording or edit), it says so: use MVSep instead.
 - **Already separated elsewhere:** `AMT separate SONG --part "<part file>" --backing "<backing file>"`.
-- **Without MVSep (no token, no internet):** there is no local model of comparable quality. Options: he
-  uses mvsep.com in the browser himself (model "MVSep Accordion", download both files) and you run
+- **Without MVSep (no token, no internet):** there is no local model of comparable quality. Options: the user
+  uses mvsep.com in the browser themselves (model "MVSep Accordion", download both files) and you run
   `--part/--backing`; or the minus route above.
 
 ## 2. grid
@@ -33,7 +33,7 @@ on that, and writes `song.json → grid`:
 - moving tempo: `{"beats_file": "grid/beats.txt", "meter", "pickup_beats", "bars"}` (one beat time per line)
 It also sets `key` (music21 name: lower case = minor, `b-` = B♭ minor) and writes `grid/report.txt` and
 `grid/click_check.mp3` (the recording with clicks: high = beat 1).
-Fixes after his ear check:
+Fixes after their ear check:
 - clicks early/late by a constant amount: `--bar1 <seconds>` (the time of bar 1's first beat)
 - twice too fast or slow: `--bpm <half or double>`
 - the bar starts on the wrong beat: move `--bar1` by whole beats (60/bpm seconds)
@@ -48,7 +48,8 @@ manual grid.
 
 ## 3. chords
 `AMT chords SONG` → `chords/bars.json` (per bar, half-bar resolution, English names; the MuseScore files
-and videos show them in German spelling: H = B natural, as Russian musicians read them).
+and videos show them in the song's `chord_spelling`: `german` = H for B natural, as Russian/German/Central-European
+musicians read them, or `standard`).
 
 ## 4. draft
 `AMT draft SONG` = analyze (CREPE pitch at 10 ms, tsumugi notes ×2, basic-pitch, CQT; cached in `work/`)
@@ -86,10 +87,10 @@ corrections: …; revise it."
   does not). An upbeat (pickup) with notes becomes a full first bar in the video (VIDEO_BAR_OFFSET 1: video
   bar numbers = score bar numbers + 1); an empty pickup is dropped.
 - `AMT open SONG [--which score_with_feel]` opens the score in MuseScore. MuseScore has no audio track for
-  the backing (he hears the backing in the plus video).
+  the backing (the user hears the backing in the plus video).
 
 ## Video time → bar
-The video shows bar numbers. If he gives a time in the video: with a steady grid, bar = floor((t − bar1)
+The video shows bar numbers. If the user gives a time in the video: with a steady grid, bar = floor((t − bar1)
 × bpm / 60 / meter) + 1 where t is the song time (the video starts at song time 0). `AMT tool bars SONG A B`
 prints what was detected in those bars.
 
@@ -101,7 +102,7 @@ prints what was detected in those bars.
   to use other installations, `"torch": "cpu" | "cu128"` (or `AMT setup --torch cpu`).
 
 ## Troubleshooting
-- **MUSESCORE_OPEN**: MuseScore's command line hangs while MuseScore is open. Ask him to save and close
+- **MUSESCORE_OPEN**: MuseScore's command line hangs while MuseScore is open. Ask the user to save and close
   MuseScore, then re-run the command.
 - **NO_TOKEN**: the MVSep token is missing (step 1: `AMT mvsep-token --ask`).
 - **NO_WINDOW**: the token window could not open (no desktop session) or was cancelled.

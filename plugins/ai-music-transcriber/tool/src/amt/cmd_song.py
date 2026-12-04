@@ -10,6 +10,9 @@ def add_args(p, name):
         p.add_argument("--title")
         p.add_argument("--artist")
         p.add_argument("--instrument", default="accordion")
+        p.add_argument("--chord-spelling", default="standard", choices=["standard", "german", "german_pure"],
+                       help="chord names: standard (B = B natural) or german (H = B natural, as read in "
+                            "Russian/German/Central-European practice)")
         p.add_argument("--dir", help="song folder (default: <songs folder>/<title>)")
         p.add_argument("--force", action="store_true")
         return

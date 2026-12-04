@@ -1,7 +1,7 @@
 {
   "name": "ai-music-transcriber",
-  "version": "0.1.0",
-  "description": "Recording -> separated part -> beat grid -> score (MuseScore) -> play-along videos. Talks Russian to the player.",
+  "version": "0.1.1",
+  "description": "Recording -> separated part -> beat grid -> score (MuseScore) -> play-along videos.",
   "author": { "name": "vicnaum" },
   "repository": "https://github.com/vicnaum/ai-music-transcriber",
   "license": "MIT",

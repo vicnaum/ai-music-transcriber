@@ -13,7 +13,7 @@ music and play-along videos:
 6. renders **minus and plus videos** (1920×1080, scrolling score, chords, for a tablet) and fixes the
    score from your comments.
 
-Built for an accordionist; works for other solo instruments. The skill talks Russian to the player.
+Works for solo instrument parts (accordion, piano, guitar, violin, sax, ...). The skill talks to you in your own language.
 Runs on Windows 10/11 (CPU or NVIDIA GPU), macOS and Linux.
 
 [Инструкция на русском — ниже.](#по-русски)
