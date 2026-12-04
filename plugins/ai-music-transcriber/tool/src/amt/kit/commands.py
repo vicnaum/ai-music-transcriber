@@ -26,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .core import Song, compile_ly, midi_of, nm, score_notes
+from .core import Song, compile_ly, ly_key, midi_of, nm, score_notes
 
 
 # --- grid / timing -------------------------------------------------------------------------------
@@ -79,16 +79,21 @@ def _track(s: Song):
     """pYIN-free view data from the cached analysis: CREPE f0 + stem loudness + onset envelope."""
     import librosa
     cache = s.work / "kit_track.npz"
-    if cache.exists():
+    crepe = s.work / "crepe_f0.npz"
+    if cache.exists() and crepe.exists():
         d = np.load(cache)
         return {k: d[k] for k in d.files}
-    z = np.load(s.work / "crepe_f0.npz")
     y = s.load("stem", sr=22050)
     hop = 220
     env = librosa.onset.onset_strength(y=y, sr=22050, hop_length=hop)
     rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=hop)[0]
     tt = np.arange(len(env)) * hop / 22050
+    if not crepe.exists():  # before `amt draft`: onsets and loudness only (enough to check the grid)
+        print("(no pitch yet: `amt draft` has not run; showing onsets and loudness only)")
+        return dict(t=tt, f0=np.full(len(tt), np.nan), conf=np.zeros(len(tt)), te=tt, env=env, rms=rms[:len(tt)])
+    z = np.load(crepe)
     d = dict(t=z["t"], f0=z["crepe_f0"], conf=z["crepe_conf"], te=tt, env=env, rms=rms[:len(tt)])
+    s.work.mkdir(parents=True, exist_ok=True)
     np.savez(cache, **d)
     return d
 
@@ -362,14 +367,11 @@ def figure_fit(a):
 def skeleton(a):
     s = Song(a.song)
     cfg = s.cfg
-    key = cfg.get("key", "c")
-    tonic = key.rstrip("m").lower().replace("#", "is").replace("-", "es").replace("b", "es") if len(key) > 1 and key[1] in "#-b" else key[0].lower()
-    mode = "\\minor" if key[:1].islower() else "\\major"
     sections = {int(k): v for k, v in cfg.get("sections", {}).items()}
     bpm = cfg["grid"].get("bpm") or round(60 / s.beat_len())
     whole = {2: "R2", 3: "R2.", 4: "R1", 5: "R4*5", 6: "R1."}.get(s.meter, f"R4*{s.meter}")
     lines = [r'\version "2.24.0"', r'\header { tagline = ##f }', "",
-             r"music = \fixed c' {", "  \\clef treble", f"  \\key {tonic} {mode}", f"  \\time {s.meter}/4",
+             r"music = \fixed c' {", "  \\clef treble", f"  \\key {ly_key(cfg.get('key', 'c'))}", f"  \\time {s.meter}/4",
              f"  \\tempo 4 = {bpm:g}"]
     if s.pickup:
         lines += [f"  \\partial 4*{s.pickup}", f"  r4*{s.pickup} | % bar 0"]

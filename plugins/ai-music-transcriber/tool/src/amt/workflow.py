@@ -43,7 +43,22 @@ def slugify(s):
     s = "".join(tr.get(c, c) for c in s.lower())
     s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
     s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    if s in WINDOWS_RESERVED:  # Windows cannot create a folder or file named like a device
+        s = "song-" + s
     return s or "song"
+
+
+WINDOWS_RESERVED = {"con", "prn", "aux", "nul"} | {f"{d}{i}" for d in ("com", "lpt") for i in range(10)}
+
+
+def load_mono(path, sr=11025):
+    """Any audio file -> mono float32 at SR, decoded by ffmpeg (librosa/soundfile cannot read AAC/M4A)."""
+    import subprocess
+    r = subprocess.run([str(tools.require("ffmpeg")), "-v", "error", "-i", str(path), "-map", "0:a:0", "-ac", "1",
+                        "-ar", str(sr), "-f", "f32le", "-"], capture_output=True)
+    if r.returncode:
+        raise SystemExit(f"could not decode {Path(path).name}: {r.stderr.decode('utf-8', 'replace')[-300:]}")
+    return np.frombuffer(r.stdout, dtype=np.float32).astype(np.float64), sr
 
 
 def song_path(song):
@@ -109,6 +124,11 @@ def cmd_new(a):
             content_id(folder / old["plus"]) == content_id(src)
         if same:
             print(f"song folder already exists (same recording): {folder}")
+            want = getattr(a, "chord_spelling", None)
+            if want and want != old.get("chord_spelling", "standard"):  # given explicitly: update it
+                old["chord_spelling"] = want
+                write_cfg(folder, old)
+                print(f"chord spelling changed to {want} (run `amt import` again to update the score files)")
             return 0
         raise SystemExit(f"EXISTS: a different song already uses the folder {folder}; give another --title or --dir "
                          "(or --force to replace its recording)")
@@ -134,7 +154,9 @@ def cmd_new(a):
         print("NOTE: this is a compressed file at a low bitrate; a better copy (WAV/FLAC or a high-bitrate MP3) "
               "gives a cleaner separation, if one exists.")
     if info["duration"] > 600:
-        print("NOTE: longer than 10 minutes: every step takes proportionally longer.")
+        print("NOTE: longer than 10 minutes: MVSep's free plan accepts at most 10 minutes (and 100 MB) per file, "
+              "so the separation needs a premium MVSep account, or your own stems or minus "
+              "(amt separate --part/--backing or --minus); every step also takes proportionally longer.")
     return 0
 
 
@@ -147,7 +169,7 @@ STEPS = [
     ("kit", lambda f, c: (f / "ai" / "BRIEF.md").exists()),
     ("transcribe (AI agent)", lambda f, c: any((f / "ai").glob("*.ly")) and any(p.name != "skeleton.ly" for p in (f / "ai").glob("*.ly"))),
     ("import", lambda f, c: (f / "score" / "score.musicxml").exists()),
-    ("plus", lambda f, c: (f / "video" / "plus.mp3").exists()),
+    ("plus", lambda f, c: plus_fresh(f)),
     ("video", lambda f, c: any((f / "video").glob("*_plus.mp4"))),
 ]
 
@@ -181,8 +203,6 @@ def cmd_token(a):
     elif a.prompt:  # typed by the user himself in his own terminal; nothing is echoed
         import getpass
         tok = getpass.getpass("MVSep API key (paste it, then Enter; nothing is shown): ").strip() or None
-    elif a.token:
-        tok = a.token
     if tok:
         separate.save_token(tok)
         print("saved the MVSep token (in the data folder on this computer only)")
@@ -204,8 +224,16 @@ def cmd_separate(a):
         for src, name in ((a.part, "part"), (a.backing, "backing")):
             if not src:
                 raise SystemExit("give both --part and --backing")
-            dst = stems / (name + Path(src).suffix.lower())
-            shutil.copy2(src, dst)
+            if not Path(src).exists():
+                raise SystemExit(f"file not found: {src}")
+        for src, name in ((a.part, "part"), (a.backing, "backing")):
+            # decoded to FLAC (44.1 kHz stereo, audio only) by ffmpeg: every later step reads FLAC, whatever
+            # the given format was (AAC/M4A cannot be read by soundfile)
+            dst = stems / (name + ".flac")
+            tmp = stems / (name + ".part.flac")
+            engines.run([tools.require("ffmpeg"), "-v", "error", "-y", "-i", src, "-map", "0:a:0", "-map_metadata", "-1",
+                         "-ac", "2", "-ar", "44100", "-sample_fmt", "s32", tmp])
+            tmp.replace(dst)
             cfg["stem" if name == "part" else "backing"] = rel(folder, dst)
         write_cfg(folder, cfg)
         print(f"using the given stems: {cfg['stem']}, {cfg['backing']}")
@@ -227,7 +255,9 @@ def cmd_separate(a):
 # --- grid --------------------------------------------------------------------------------------
 def _envelope(path, sr=11025, hop=256):
     import librosa
-    y, _ = librosa.load(str(path), sr=sr, mono=True)
+    y, _ = load_mono(path, sr)
+    if len(y) < 2048:
+        raise SystemExit(f"{Path(path).name} has (almost) no audio")
     rms = librosa.feature.rms(y=y, frame_length=1024, hop_length=hop)[0]
     db = 20 * np.log10(rms + 1e-9)
     t = np.arange(len(db)) * hop / sr
@@ -248,7 +278,7 @@ def _active_span(path, rel_db=-35.0, min_len=0.15):
 def _last_onset(path):
     """time of the last clear attack (the final chord's start, not its decay)."""
     import librosa
-    y, sr = librosa.load(str(path), sr=11025, mono=True)
+    y, sr = load_mono(path, 11025)
     env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=256)
     pk = librosa.util.peak_pick(env, pre_max=5, post_max=5, pre_avg=10, post_avg=10, delta=0.0, wait=5)
     strong = [i for i in pk if env[i] > 0.25 * np.percentile(env[pk], 95)] if len(pk) else []
@@ -259,7 +289,7 @@ def _accent_ratio(backing, downs, beat):
     """6/4 bars from the beat model: low-band (< 300 Hz) spectral flux on beat 4 relative to beat 1.
     A waltz counted in two-bar groups has its bass on beat 4 as strong as on beat 1."""
     import librosa
-    y, sr = librosa.load(str(backing), sr=11025, mono=True)
+    y, sr = load_mono(backing, 11025)
     S = np.abs(librosa.stft(y, n_fft=1024, hop_length=128))
     f = librosa.fft_frequencies(sr=sr, n_fft=1024)
     flux = np.maximum(0, np.diff(np.log1p(100 * S[f < 300]), axis=1)).sum(axis=0)
@@ -389,12 +419,25 @@ def cmd_grid(a):
     gdir = folder / "grid"
     gdir.mkdir(exist_ok=True)
     report = []
+    prev = cfg.get("grid") or {}
+    if prev and any(v is not None for v in (a.bpm, a.bar1, a.meter, a.pickup, a.bars)):
+        # a correction of a grid the user already checked: keep its meter and pickup unless given again
+        kept = []
+        if a.meter is None and prev.get("meter"):
+            a.meter = prev["meter"]
+            kept.append(f"meter {a.meter}/4")
+        if a.pickup is None and "pickup_beats" in prev:
+            a.pickup = prev["pickup_beats"]
+            kept.append(f"pickup {a.pickup}")
+        if kept:
+            report.append("kept from the previous grid: " + ", ".join(kept) + " (give --meter / --pickup to change)")
     if a.bpm and a.bar1 is not None:  # manual grid
         grid_cfg = {"bpm": a.bpm, "bar1": a.bar1, "meter": a.meter or 4, "pickup_beats": a.pickup or 0,
                     "bars": a.bars or 0}
-        if not grid_cfg["bars"]:
-            dur = probe(folder / cfg["backing"])["duration"]
-            grid_cfg["bars"] = int(math.ceil((dur - a.bar1) / (60 / a.bpm * grid_cfg["meter"])))
+        if not grid_cfg["bars"]:  # up to the last clear attack (the final chord), like the automatic grid
+            last = _last_onset(folder / cfg["plus"]) or probe(folder / cfg["backing"])["duration"]
+            bar_len = 60 / a.bpm * grid_cfg["meter"]
+            grid_cfg["bars"] = max(1, int(math.floor((last - a.bar1) / bar_len + 0.1)) + 1)
         report.append("grid given by hand")
     else:
         j = _backing_beats(folder, cfg)
@@ -469,10 +512,20 @@ def cmd_grid(a):
         else:
             # follow the tempo: the model's beats from the pickup (or bar 1) to the end
             i1 = int(np.argmin(np.abs(beats - bar1)))  # the measured beat that is bar 1
-            btf = beats[max(0, i1 - pickup):]
+            if abs(beats[i1] - bar1) > 0.25 * beat:
+                report.append(f"WARNING: no measured beat near {bar1:.3f} s; bar 1 is put on the nearest one, "
+                              f"{beats[i1]:.3f} s")
+            pre = beats[max(0, i1 - pickup):i1]
+            if len(pre) < pickup:  # the beat model starts too late for the pickup: extend it backwards
+                d = float(beats[i1 + 1] - beats[i1]) if i1 + 1 < len(beats) else beat
+                first = pre[0] if len(pre) else beats[i1]
+                pre = np.r_[[first - d * k for k in range(pickup - len(pre), 0, -1)], pre]
+            btf = np.r_[pre, beats[i1:]]
             btf = btf[btf <= mus1 + 2 * beat]
             if len(btf) < meter * 2 + pickup:
                 raise SystemExit("too few measured beats after bar 1 for a moving-tempo grid; give the grid by hand")
+            if abs(btf[pickup] - beats[i1]) > 1e-6:  # bar 1 must stay on the chosen downbeat
+                raise SystemExit("internal error: the moving-tempo grid moved bar 1; give the grid by hand")
             (gdir / "beats.txt").write_text("\n".join(f"{x:.4f}" for x in btf) + "\n", encoding="utf-8")
             nbars = int((len(btf) - pickup) // meter)
             grid_cfg = {"beats_file": "grid/beats.txt", "meter": meter, "pickup_beats": pickup, "bars": nbars}
@@ -522,10 +575,14 @@ def _auto_range(folder, cfg):
     if inst.get("lowest") and inst.get("highest"):
         return
     z = np.load(folder / cfg.get("work_dir", "work") / "crepe_f0.npz")
-    f0 = z["crepe_f0"][(z["crepe_conf"] > 0.6) & np.isfinite(z["crepe_f0"])]
-    m = 69 + 12 * np.log2(f0 / 440)
-    lo, hi = np.percentile(m, 2), np.percentile(m, 99.9)
+    f0 = z["crepe_f0"][(z["crepe_conf"] > 0.6) & np.isfinite(z["crepe_f0"]) & (z["crepe_f0"] > 0)]
     _, dlo, dhi = INSTRUMENTS.get(inst.get("name", ""), (0, 40, 100))
+    if len(f0) < 20:  # no confident pitch (silent, rhythm-only or poorly separated part): the instrument's range
+        lo, hi = dlo + 2, dhi - 3
+        print("NOTE: the pitch tracker found (almost) no clear pitch in the part; using the instrument's usual range")
+    else:
+        m = 69 + 12 * np.log2(f0 / 440)
+        lo, hi = np.percentile(m, 2), np.percentile(m, 99.9)
     inst["lowest"] = int(max(dlo - 7, math.floor(lo) - 2))  # below: left hand / accompaniment
     inst["highest"] = int(max(dhi, math.ceil(hi) + 3))       # nothing to lose up there: keep it wide
     inst["comment"] = (f"melody range measured from the part ({inst['lowest']}..{inst['highest']}); notes below "
@@ -544,7 +601,21 @@ def cmd_draft(a):
     analyze.main(str(folder))
     _auto_range(folder, read_cfg(folder))
     print("== extract notes", flush=True)
-    extract.main(str(folder))
+    no_melody = ("NO_MELODY: none of the note detectors found a melody in the separated part (silent, rhythm-only "
+                 "or a poor separation?). Listen to stems/part.mp3; separate again or give better stems "
+                 "(amt separate --part/--backing)")
+    nj = folder / read_cfg(folder).get("work_dir", "work") / "notes.json"
+    nj.unlink(missing_ok=True)  # never judge by an older run's notes
+    try:
+        extract.main(str(folder))
+    except Exception:  # noqa: BLE001
+        z = np.load(folder / read_cfg(folder).get("work_dir", "work") / "crepe_f0.npz")
+        if ((z["crepe_conf"] > 0.6) & np.isfinite(z["crepe_f0"])).sum() < 20:
+            raise SystemExit(no_melody)
+        raise
+    notes = json.loads(nj.read_text(encoding="utf-8")).get("notes", []) if nj.exists() else []
+    if not any(n.get("kind") == "mel" for n in notes):
+        raise SystemExit(no_melody)
     print("== score", flush=True)
     import sys as _s
     from .s2s import score
@@ -666,19 +737,23 @@ def render_brief(folder, cfg, grid, refs, trusted=None):
     if "bpm" in g:
         tempo = f"constant {g['bpm']} bpm"
     else:
-        tempo = f"the tempo moves; the measured beats are in `{(folder / g['beats_file']).as_posix()}` (one time per line)"
+        tempo = f"the tempo moves; the measured beats are in `SONG/{rel(folder, folder / g['beats_file'])}` (one time per line)"
     pickup = (f"a {grid.pickup}-beat pickup (measure 0) at {grid.time_of(0):.3f} s, then bar 1 at {grid.bar_time(1):.3f} s"
               if grid.pickup else f"no pickup; bar 1 at {grid.bar_time(1):.3f} s")
     secs = cfg.get("sections") or {}
     form = "\n".join(f"  - bar {k}: {v}" for k, v in sorted(secs.items(), key=lambda x: int(x[0]))) or \
         "  - not known yet: find the form yourself (intro, choruses/verses, solos, outro) and write it into `sections.json`"
-    refl = "\n".join(f"  - `refs/{p.name}`" for p in refs) or "  - none given (work from the recording alone)"
+    refl = "\n".join(f"  - `SONG/refs/{p.name}`" for p in refs) or "  - none given (work from the recording alone)"
     meter_w = {2: "R2", 3: "R2.", 4: "R1"}.get(grid.meter, f"R4*{grid.meter}")
+    from .kit.core import ly_key
+
+    def in_song(p):  # paths inside the song folder are written as SONG/...: no absolute paths in the brief
+        r = rel(folder, folder / p)
+        return r if Path(r).is_absolute() else "SONG/" + r
     rep = {
-        "{{INSTRUMENT}}": inst, "{{TITLE}}": title, "{{SONG}}": folder.as_posix(), "{{STEM}}": (folder / cfg["stem"]).as_posix()
-        if not Path(cfg["stem"]).is_absolute() else Path(cfg["stem"]).as_posix(),
-        "{{BACKING}}": Path(cfg["backing"]).as_posix() if Path(cfg["backing"]).is_absolute() else (folder / cfg["backing"]).as_posix(),
-        "{{KEY}}": kname, "{{LYKEY}}": key, "{{METER}}": f"{grid.meter}/4", "{{TEMPO}}": tempo, "{{PICKUP}}": pickup,
+        "{{INSTRUMENT}}": inst, "{{TITLE}}": title, "{{STEM}}": in_song(cfg["stem"]),
+        "{{BACKING}}": in_song(cfg["backing"]),
+        "{{KEY}}": kname, "{{LYKEY}}": ly_key(key), "{{METER}}": f"{grid.meter}/4", "{{TEMPO}}": tempo, "{{PICKUP}}": pickup,
         "{{BARS}}": str(grid.bars), "{{FORM}}": form, "{{REFS}}": refl,
         "{{TRUSTED}}": f"The user trusts `{trusted}` most." if trusted else "Choose the references you find most useful.",
         "{{AMT}}": launcher_cmd(), "{{SLUG}}": slug, "{{WHOLE}}": meter_w,
@@ -810,6 +885,9 @@ def cmd_plus(a):
     src = mscz if mscz.exists() and mscz.stat().st_mtime >= xml.stat().st_mtime else xml
     vd = folder / "video"
     vd.mkdir(exist_ok=True)
+    plus, stamp = vd / "plus.mp3", vd / "plus.json"
+    key = plus_key(folder)
+    stamp.unlink(missing_ok=True)  # until this run succeeds, any old plus.mp3 counts as stale
     wav = vd / "musescore_playback.wav"
     ogg = vd / "musescore_playback.ogg"
     print("MuseScore renders the score's playback…", flush=True)
@@ -819,13 +897,41 @@ def cmd_plus(a):
     import sys as _s
     from .s2s import mixplus
     argv = _s.argv
-    _s.argv = ["mixplus", str(folder), str(wav), str(vd / "plus.mp3"), "--gain", str(a.gain)]
+    tmp = vd / "plus.part.mp3"
+    _s.argv = ["mixplus", str(folder), str(wav), str(tmp), "--gain", str(a.gain)]
     try:
         mixplus.main()
     finally:
         _s.argv = argv
-    print(f"plus track: {rel(folder, vd / 'plus.mp3')}")
+    tmp.replace(plus)  # published only after the mix and its encoding succeeded
+    stamp.write_text(json.dumps(dict(key, gain=a.gain)), encoding="utf-8")
+    print(f"plus track: {rel(folder, plus)}")
     return 0
+
+
+def plus_key(folder):
+    """What video/plus.mp3 was made from: the feel score, the backing and the grid."""
+    from .fp import content_id
+    cfg = read_cfg(folder)
+    xml = folder / "score" / "score_with_feel.musicxml"
+    g = dict(cfg.get("grid", {}))
+    if "beats_file" in g and (folder / g["beats_file"]).exists():
+        g["beats"] = content_id(folder / g["beats_file"])
+    return {"score": content_id(xml) if xml.exists() else None,
+            "backing": content_id(folder / cfg["backing"]) if cfg.get("backing") else None,
+            "grid": g}
+
+
+def plus_fresh(folder):
+    """True if video/plus.mp3 exists and was made from the current score, backing and grid."""
+    plus, stamp = folder / "video" / "plus.mp3", folder / "video" / "plus.json"
+    if not plus.exists() or not stamp.exists():
+        return False
+    try:
+        old = json.loads(stamp.read_text(encoding="utf-8"))
+    except ValueError:
+        return False
+    return {k: old.get(k) for k in ("score", "backing", "grid")} == plus_key(folder)
 
 
 # --- video -------------------------------------------------------------------------------------
@@ -848,6 +954,10 @@ def cmd_video(a):
     spec = ",".join(f"{secs.get(str(b), 'Song')}:{b}-{(starts[i + 1] - 1) if i + 1 < len(starts) else grid.bars}"
                     for i, b in enumerate(starts) if b <= grid.bars)
     plus = vd / "plus.mp3"
+    use_plus = plus_fresh(folder)
+    if plus.exists() and not use_plus and a.only != "minus":
+        raise SystemExit("PLUS_STALE: the plus track was made from an older score, backing or grid (or its run was "
+                         "interrupted): run `amt plus SONG` first, or `amt video SONG --only minus`")
     import sys as _s
     from .s2s import playalong_song
     argv = _s.argv
@@ -856,7 +966,7 @@ def cmd_video(a):
     kname = (names.get(key[:1].lower(), "") + key[1:].replace("-", "b")) + (" minor" if key[:1].islower() else " major") if key else ""
     _s.argv = ["playalong_song", str(folder), str(folder / "score" / "score.txt"),
                str(folder / "chords" / "bars.json"), str(vd / "song"), "--sections", spec, "--artist", cfg.get("artist", ""),
-               "--key", kname] + (["--plus", str(plus)] if plus.exists() else [])
+               "--key", kname] + (["--plus", str(plus)] if use_plus else [])
     try:
         playalong_song.main()
     finally:
@@ -869,6 +979,39 @@ def cmd_video(a):
     from .playalong import build
     bars = tuple(int(x) for x in a.draft.split("-")) if a.draft else None
     build.run(str(vd / "song"), bars=bars, only=a.only, still=None, work=str(vd / "work"), out=str(vd))
+    return 0
+
+
+def cmd_video_bar(a):
+    """A time in a video -> the bar (video bar number and score bar number), from the video's own timing."""
+    folder = song_path(a.song)
+    vs = folder / "video" / "song"
+    tj = vs / "timing.json"
+    if not tj.exists():
+        raise SystemExit("no video yet: run `amt video` first")
+    timing = json.loads(tj.read_text(encoding="utf-8"))
+    off = json.loads((vs / "amt.json").read_text(encoding="utf-8")).get("bar_offset", 0) if (vs / "amt.json").exists() else 0
+    parts = [float(x) for x in str(a.time).replace(",", ".").split(":")]
+    t = 0.0
+    for x in parts:  # 83.5, 1:23.5 or 0:01:23
+        t = t * 60 + x
+    start = 0.0
+    if a.draft:  # a draft video starts 1 s before its first bar (at 0 s when it starts at bar 1)
+        d0 = int(a.draft.split("-")[0])
+        first = next((b for b in timing["bars"] if b["n"] == d0), None)
+        if first is None:
+            raise SystemExit(f"the video has no bar {d0}")
+        start = 0.0 if d0 == 1 else max(first["t0"] - 1.0, 0.0)
+    ts = t + start
+    bars = timing["bars"]
+    if ts < bars[0]["t0"]:
+        print(f"{t:.2f} s in the video is before bar 1 (the count-in)")
+        return 0
+    bar = next((b for b in bars if b["t0"] <= ts < b["t1"]), bars[-1])
+    beat = 1 + sum(1 for x in bar["beats"][1:] if x <= ts)
+    sb = bar["n"] - off
+    print(f"{t:.2f} s in the video = video bar {bar['n']}, beat {beat} = score bar {sb}"
+          + (" (the pickup)" if sb == 0 else ""))
     return 0
 
 

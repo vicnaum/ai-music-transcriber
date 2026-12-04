@@ -10,18 +10,25 @@ Data folder (programs, models, the MVSep token, settings): `%LOCALAPPDATA%\ai-mu
 `AMT new FILE --title T [--artist A] [--instrument accordion|bayan|piano|guitar|violin|flute|saxophone|
 trumpet|clarinet|voice|organ] [--dir FOLDER]` copies the recording to `input/original.*` and writes
 `song.json`. The instrument sets the General MIDI sound (accordion = 21) and the MVSep model.
+`--chord-spelling standard|german|german_pure` (default standard; german = H and B♭, german_pure = H and B,
+Es, Fis). Running `new` again for the same recording with another `--chord-spelling` changes it (then
+`AMT import SONG` again).
+Any format ffmpeg reads works (WAV, FLAC, MP3, AAC/M4A, ...).
 
 ## 1. separate
 - `AMT separate SONG` — MVSep server model, two passes (pass 2 runs the model again on what pass 1 left
   in the backing and adds the remainder back to the part). Output `stems/part.flac`, `stems/backing.flac`
   (+ mp3). Jobs are remembered in `stems/mvsep/`; re-running resumes. Free accounts allow one job at a
-  time and about 50 a day; each job takes ~2–5 minutes plus the queue.
+  time and about 50 a day, and at most 10 minutes and 100 MB per file (checked before each upload:
+  MVSEP_LIMIT); each job takes ~2–5 minutes plus the queue. Only the audio is uploaded (no cover art, no
+  tags).
 - `--passes 1` for a quick single pass.
 - **The user already has the minus** (the same recording without their part, sample-aligned, e.g. the studio
   backing the plus was made from): `AMT separate SONG --minus "<minus file>"` subtracts it (part = plus −
   minus after aligning time and level). The tool reports how well they cancel; if they do not (a
   different recording or edit), it says so: use MVSep instead.
-- **Already separated elsewhere:** `AMT separate SONG --part "<part file>" --backing "<backing file>"`.
+- **Already separated elsewhere:** `AMT separate SONG --part "<part file>" --backing "<backing file>"`
+  (any format; converted to `stems/part.flac` and `stems/backing.flac`).
 - **Without MVSep (no token, no internet):** there is no local model of comparable quality. Options: the user
   uses mvsep.com in the browser themselves (model "MVSep Accordion", download both files) and you run
   `--part/--backing`; or the minus route above.
@@ -38,8 +45,13 @@ Fixes after their ear check:
 - twice too fast or slow: `--bpm <half or double>`
 - the bar starts on the wrong beat: move `--bar1` by whole beats (60/bpm seconds)
 - the part starts before bar 1 (an upbeat): `--pickup <beats>`
-- a manual grid needs `--bpm` and `--bar1` together (and `--meter`, `--pickup`, `--bars` if not 4/0/auto).
-To find bar 1 by ear yourself: `AMT tool view SONG 1 2` shows onsets and loudness per 16th.
+- a manual grid needs `--bpm` and `--bar1` together (`--bars` if the automatic count, up to the last
+  clear attack, is wrong).
+A correction keeps the meter and pickup of the previous grid (the report says "kept from the previous
+grid"); give `--meter` / `--pickup` again only to change them. A plain `AMT grid SONG` (no options) detects
+everything afresh.
+To find bar 1 by ear yourself: `AMT tool view SONG 1 2` shows onsets and loudness per 16th (it works right
+after the grid; the pitch line appears only after `draft`).
 The meter: 2/4–6/4 work everywhere (score, MuseScore, videos). The beat model sometimes counts a waltz in
 two-bar groups (6/4); the grid step checks the bass accents and turns that into 3/4. If the high click
 falls on every other bar line, re-run with `--meter 3` (or `--meter 4`/`--meter 2`).
@@ -81,7 +93,8 @@ corrections: …; revise it."
   recording's timing; hide the grey marks in MuseScore with View → Show → Show invisible), `score/*.pdf`.
   If the LilyPond file uses a different pickup than the grid, fix the grid (`AMT grid … --pickup`) first.
 - `AMT plus SONG [--gain 0.8]` → `video/plus.mp3`: MuseScore renders the feel score, placed on the song's
-  clock and mixed with the backing.
+  clock and mixed with the backing. `video/plus.json` records which score, backing and grid it was made
+  from; `video` refuses an outdated plus track (PLUS_STALE).
 - `AMT video SONG [--draft A-B] [--only minus|plus]` → `video/<title>_<instrument>_minus.mp4`, `_plus.mp4`,
   `<title>_<instrument>.pdf`. 1920×1080 H.264 High@L4.0 + AAC 44.1 kHz (plays on Samsung tablets; Level 5
   does not). An upbeat (pickup) with notes becomes a full first bar in the video (VIDEO_BAR_OFFSET 1: video
@@ -90,9 +103,11 @@ corrections: …; revise it."
   the backing (the user hears the backing in the plus video).
 
 ## Video time → bar
-The video shows bar numbers. If the user gives a time in the video: with a steady grid, bar = floor((t − bar1)
-× bpm / 60 / meter) + 1 where t is the song time (the video starts at song time 0). `AMT tool bars SONG A B`
-prints what was detected in those bars.
+The video shows bar numbers. If the user gives a time in the video: `AMT video-bar SONG 1:23` (add
+`--draft A-B` if it was a draft video made with `--draft A-B`) prints the video bar, the beat and the score
+bar. It reads the video's own timing (`video/song/timing.json`: the audio is delayed for the count-in when
+the song starts early or with a pickup, and a pickup with notes shifts the video's bar numbers by one), so
+do not compute it from the grid by hand. `AMT tool bars SONG A B` prints what was detected in those bars.
 
 ## Advanced
 - `AMT tool …` — the transcriber's tools (see `AMT tool -h`); `AMT s2s STAGE …` — single stem2score
@@ -110,9 +125,21 @@ prints what was detected in those bars.
 - **METER**: the video supports 2/4 to 6/4.
 - **PICKUP**: the transcriber wrote a pickup that is not whole beats; ask the agent to write it as whole
   beats (rests first).
+- **UNSAFE_LY**: the LilyPond file contains Scheme code that could run programs, touch files or load other
+  files (`system`, `open-file`, `load`, `getenv`, `ly:gulp-file`, `use-modules`, ... or an `\include`), so
+  it was not compiled (`tool check`, `tool render` and `import` all use this check). Ask the transcriber to
+  remove that code; ordinary notation, overrides and markup are fine. This is a guard, not a sandbox.
+- **PLUS_STALE**: the plus track is older than the score/backing/grid: `AMT plus SONG`, then `AMT video SONG`.
+- **MVSEP_LIMIT**: the file is over the free plan's 10 minutes / 100 MB: a premium MVSep account, the user's
+  own stems or minus (step 1), or a shorter recording.
+- **NO_MELODY**: no detector found a melody in the part (silent, rhythm-only or a poor separation): listen
+  to `stems/part.mp3`, then separate again or use better stems.
+- **LilyPond warnings** (printed by `import` and `tool check`): bar-check failures mean a bar has the wrong
+  length; send them to the transcriber.
 - **EXISTS**: another song already uses that folder name: give a different --title or --dir.
-- **CHECKSUM**: a downloaded program/model is not the expected file; run `AMT setup` again (the bad file is
-  set aside); if it repeats, report it to the plugin author.
+- **CHECKSUM**: a downloaded program/model is not the expected file (model files are checked again before
+  every use); run `AMT setup` again (the bad file is set aside and downloaded afresh); if it repeats,
+  report it to the plugin author.
 - **The grid is off** (notes in the draft look shifted by a 16th everywhere, or bar numbers drift): fix
   the grid (step 2) and re-run grid → chords → draft (the detector cache in work/ is kept).
 - **CUDA warning in `AMT doctor`**: the NVIDIA driver is too old for the GPU build. Either update the

@@ -45,6 +45,9 @@ TSUMUGI_TREE_SHA256 = "ee97dd2a2621519078533db023485809a74f7fcfdb5f8be5b84dee8ef
 VEROVIO_JS = "https://www.verovio.org/javascript/5.6.0/verovio-toolkit-wasm.js"
 
 
+INCOMPLETE = ".amt-incomplete"  # marker inside BIN/<name> while a fallback copy is still running
+
+
 class Missing(RuntimeError):
     pass
 
@@ -55,7 +58,7 @@ def _override(name):
 
 
 def _glob_first(root: Path, pattern: str):
-    if not root.exists():
+    if not root.exists() or (root / INCOMPLETE).exists():  # a copy that never finished counts as missing
         return None
     hits = sorted(root.glob(pattern))
     return hits[0] if hits else None
@@ -147,7 +150,7 @@ def tsumugi_dir():
     if o:
         return o
     p = BIN / "tsumugi" / f"tsumugi-{TSUMUGI_COMMIT}"
-    return p if p.exists() else None
+    return p if p.exists() and not (BIN / "tsumugi" / INCOMPLETE).exists() else None
 
 
 def verovio_js():
@@ -225,6 +228,36 @@ def verify(path: Path, name=None):
                          f"deleted. Try `amt setup` again; if it repeats, the download source changed.")
 
 
+def checkpoint_ok(path: Path):
+    """True if PATH is the exact pinned file (SHA256). The full hash is computed once and remembered in a
+    PATH.verified stamp keyed by size and modification time, so later checks are instant."""
+    path = Path(path)
+    want = SHA256.get(path.name)
+    if want is None or not path.exists():
+        return False
+    st = path.stat()
+    stamp = path.with_name(path.name + ".verified")
+    sig = f"{want} {st.st_size} {st.st_mtime_ns}"
+    try:
+        if stamp.read_text(encoding="utf-8").strip() == sig:
+            return True
+    except OSError:
+        pass
+    if sha256_of(path) != want:
+        stamp.unlink(missing_ok=True)
+        return False
+    stamp.write_text(sig + "\n", encoding="utf-8")
+    return True
+
+
+def require_checkpoint(path: Path):
+    """A model file that is about to be loaded (torch.load can run code): only the pinned bytes pass."""
+    if not checkpoint_ok(path):
+        raise SystemExit(f"CHECKSUM: the model file {Path(path).name} is missing or not the expected file; "
+                         "run `amt setup` again (it downloads it afresh)")
+    return path
+
+
 def tree_hash(root: Path):
     """sha256 over the relative paths and contents of every .py file under root (sorted)."""
     import hashlib
@@ -256,9 +289,15 @@ def install_zip(name, url, check_tree=None):
     stage = BIN / "_staging" / name
     if stage.exists():
         _sh.rmtree(stage)
-    unzip(z, stage)
-    if check_tree:
-        check_tree(stage)
+    try:
+        unzip(z, stage)
+        if check_tree:
+            check_tree(stage)
+    except (Exception, SystemExit):
+        # a damaged or rejected archive must not be unpacked again on the next try: fetch fresh bytes then
+        z.unlink(missing_ok=True)
+        _sh.rmtree(stage, ignore_errors=True)
+        raise
     if root.exists():
         _sh.rmtree(root)
     _publish_dir(stage, root)
@@ -267,7 +306,8 @@ def install_zip(name, url, check_tree=None):
 
 def _publish_dir(stage, root):
     """Rename STAGE to ROOT. On Windows an antivirus scanning the new .exe files can block the rename for
-    a while: retry, and in the end copy instead."""
+    a while: retry, and in the end copy instead. During the copy ROOT holds an INCOMPLETE marker, so an
+    interrupted copy is never taken for an installed program (the next setup replaces it)."""
     import shutil as _sh
     import time as _t
     for _ in range(20):
@@ -276,7 +316,10 @@ def _publish_dir(stage, root):
             return
         except PermissionError:
             _t.sleep(1.5)
-    _sh.copytree(stage, root)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / INCOMPLETE).write_text("copy in progress\n", encoding="utf-8")
+    _sh.copytree(stage, root, dirs_exist_ok=True)
+    (root / INCOMPLETE).unlink()
     _sh.rmtree(stage, ignore_errors=True)
 
 
@@ -300,7 +343,7 @@ def check(verbose=True):
         ("mscore", mscore(), None),
         ("soundfont", soundfont(), None),
         ("tsumugi", tsumugi_dir(), None),
-        ("tsumugi weights", all((MODELS / "tsumugi" / c).exists() for c in TSUMUGI_CKPTS) or None, None),
+        ("tsumugi weights", all(checkpoint_ok(MODELS / "tsumugi" / c) for c in TSUMUGI_CKPTS) or None, None),
         ("verovio", verovio_js(), None),
     ]
     missing = []
@@ -346,8 +389,12 @@ def setup(skip_musescore=False):
         install_zip("tsumugi", TSUMUGI_ZIP, check_tree=_tree_ok)
     for c in TSUMUGI_CKPTS:
         dest = MODELS / "tsumugi" / c
+        if dest.exists() and not checkpoint_ok(dest):  # damaged or replaced: set aside and fetch it again
+            print(f"  {c} is not the expected file: downloading it again")
+            os.replace(dest, dest.with_name(dest.name + ".bad"))
         if not dest.exists():
             download(f"{TSUMUGI_HF}/{c}?download=true", dest)
+            checkpoint_ok(dest)  # remember the verified hash
     if not verovio_js():
         download(VEROVIO_JS, MODELS / "verovio-toolkit-wasm.js")
     return check()

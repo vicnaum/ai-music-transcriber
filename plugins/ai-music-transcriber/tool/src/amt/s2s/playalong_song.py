@@ -110,6 +110,8 @@ def main():
             "arrangement": f"{cfg.get('instrument', {}).get('name', 'solo')} part transcribed from the recording (stem2score + AI transcriber, LilyPond), "
                            "written as it sounds; chords detected from the backing track"}
     json.dump(song, open(out / "song.json", "w"), indent=1, ensure_ascii=False)
+    # for `amt video-bar`: video bar n = score bar n - bar_offset
+    json.dump({"bar_offset": shift_bars}, open(out / "amt.json", "w"), indent=1)
     print("wrote", out)
 
 

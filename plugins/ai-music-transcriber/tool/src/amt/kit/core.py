@@ -14,6 +14,16 @@ def nm(p):
     return f"{NAMES[int(p) % 12]}{int(p) // 12 - 1}"
 
 
+def ly_key(key):
+    """music21 key name ('C', 'a', 'B-', 'f#', 'E-') -> LilyPond (default Dutch names): 'bes \\major'."""
+    key = (key or "c").strip()
+    step, acc = key[0].lower(), key[1:].replace("m", "")
+    acc = {"": "", "#": "is", "##": "isis", "-": "es", "b": "es", "--": "eses", "bb": "eses"}.get(acc, "")
+    tonic = {"ees": "es", "aes": "as", "eeses": "eses", "aeses": "ases"}.get(step + acc, step + acc)
+    mode = "\\minor" if key[:1].islower() else "\\major"
+    return f"{tonic} {mode}"
+
+
 def midi_of(name):
     import librosa
     return int(round(librosa.note_to_midi(name.replace("♯", "#").replace("♭", "b"))))

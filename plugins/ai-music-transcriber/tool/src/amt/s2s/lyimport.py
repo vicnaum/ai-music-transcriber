@@ -116,6 +116,8 @@ def build(notes):
 
 def main():
     song, ly, outdir = sys.argv[1:4]
+    from ..engines import check_lilypond_source
+    check_lilypond_source(ly)  # the same Scheme guard as every other compile
     cfg, grid = load_song(song)
     od = Path(outdir)
     od.mkdir(parents=True, exist_ok=True)

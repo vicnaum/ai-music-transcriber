@@ -21,6 +21,8 @@ recording, and use subagents if that helps. You may add notes the detector misse
 second voice) when the music needs them. There is no limit on the length of your notes.
 
 ## The recording
+`SONG` below stands for the song folder: the folder that contains the `ai/` folder this brief is in
+(you were given the brief's path). Write its full path wherever `SONG` appears in a command or a path.
 - The {{INSTRUMENT}} alone (separated stem): `{{STEM}}`
 - The backing track (everything else): `{{BACKING}}`
 - Song facts:
@@ -30,14 +32,14 @@ second voice) when the music needs them. There is no limit on the length of your
 - Form:
 {{FORM}}
 
-## Material (in `{{SONG}}/ai/`)
+## Material (in `SONG/ai/`)
 - `inputs/recording_notes.json`: what the note detector heard in the stem, in seconds (`s`, `e`,
   `p` = MIDI pitch, `vel` 25–120 = loudness, `kind` mel / grace / harm (second voice), `flag` "!" =
   doubtful). Very good on pitches, decent on onsets and ornaments. It is a *performance*, not a score.
 - `inputs/recording_notes_per_bar.md`: the same notes as a per-bar table with beat positions and chords.
 - `inputs/recording_notes_raw.mid`: the same as MIDI (real timing and velocities).
 - `inputs/backing_transcribed.mid`: an automatic transcription of the backing (bass, chords). Use it for
-  harmony and phrasing; `{{AMT}} tool midi-dump "{{SONG}}" "{{SONG}}/ai/inputs/backing_transcribed.mid" 1 8`
+  harmony and phrasing; `{{AMT}} tool midi-dump "SONG" "SONG/ai/inputs/backing_transcribed.mid" 1 8`
   prints it bar by bar.
 - `inputs/chords_per_bar.json`: chords per bar (half-bar resolution), detected from the backing.
 - `inputs/automatic_score.musicxml` and `.ly`: our automatic pipeline's score of the stem. Faithful in
@@ -48,10 +50,10 @@ second voice) when the music needs them. There is no limit on the length of your
   notes and anticipations sit, harmonic rhythm). They are references, not the target: the player's
   version (octaves, fills, ornaments, variations) wins where the recording clearly shows it.
 {{REFS}}
-  {{TRUSTED}} `refs/refs_dump.txt` has them as text (chords + top line per measure).
+  {{TRUSTED}} `SONG/refs/refs_dump.txt` has them as text (chords + top line per measure).
 
 ## Tools (ready-made; all positions are bar/beat on the song's grid; bar 0 = the pickup)
-Run them as `{{AMT}} tool NAME "{{SONG}}" ...` (in PowerShell or bash):
+Run them as `{{AMT}} tool NAME "SONG" ...` (in PowerShell or bash):
 - `grid-check` — is the grid right? backing onsets vs the grid per 8-bar block (constant lag / drift)
 - `offsets` — where melody onsets sit vs the 8th / 16th / triplet grids: "8ths or triplets?", how laid back
 - `bars A B` — the detected notes per bar; `view A B` — pitch runs, onset peaks, loudness per 16th
@@ -94,7 +96,7 @@ scripts (music21, pretty_midi, librosa, numpy, soundfile, matplotlib are install
 8. Doubt is written down, never hidden: list every simplified bar, alternative reading, and dropped or
    added note by bar number in NOTES.md.
 
-## Deliverables (in `{{SONG}}/ai/`)
+## Deliverables (in `SONG/ai/`)
 1. **`{{SLUG}}.ly`** (LilyPond):
    - one staff, treble clef, `\key {{LYKEY}}` (LilyPond spelling), `\time {{METER}}`, a `\tempo`
    - {{PARTIAL}}exactly {{BARS}} bars
@@ -106,10 +108,13 @@ scripts (music21, pretty_midi, librosa, numpy, soundfile, matplotlib are install
    - compiles cleanly with no bar-check warnings (`check` compiles it)
    Pitfalls seen before: an unterminated tie across a bar; `\b` is a reserved name; LilyPond MIDI time 0
    is the pickup's start (the tools handle that).
+   Plain notation only: the tools refuse to compile a score whose Scheme code (`#(...)`, `$(...)`) could
+   run programs or touch files (`system`, `open-file`, `load`, `getenv`, `ly:gulp-file`, ...), and any
+   `\include` other than LilyPond's own language files. Ordinary overrides and markup are fine.
 2. **`NOTES.md`**: how you worked, the main decisions (structure, notation conventions), a "Feel"
    section (micro-timing that is NOT written: laid back, pushed), and every place where you're unsure,
    by bar number.
 3. **`sections.json`**: the form as `{"1": "Intro", "5": "Chorus 1", ...}` (first bar of each section),
    if the form above is missing or you see it differently.
 
-Work only inside `{{SONG}}/ai/`; don't modify other files. Delete nothing you didn't create.
+Work only inside `SONG/ai/`; don't modify other files. Delete nothing you didn't create.

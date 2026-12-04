@@ -10,14 +10,14 @@ def add_args(p, name):
         p.add_argument("--title")
         p.add_argument("--artist")
         p.add_argument("--instrument", default="accordion")
-        p.add_argument("--chord-spelling", default="standard", choices=["standard", "german", "german_pure"],
-                       help="chord names: standard (B = B natural) or german (H = B natural, as read in "
-                            "Russian/German/Central-European practice)")
+        p.add_argument("--chord-spelling", default=None, choices=["standard", "german", "german_pure"],
+                       help="chord names: standard (B = B natural, B♭), german (H = B natural, B♭ for B-flat) or "
+                            "german_pure (H = B natural, B = B-flat, Es, Fis, ...); default standard. Given again "
+                            "for an existing song, it changes the song's setting")
         p.add_argument("--dir", help="song folder (default: <songs folder>/<title>)")
         p.add_argument("--force", action="store_true")
         return
-    if name == "mvsep-token":
-        p.add_argument("token", nargs="?", help="save this token (omit to check the saved one)")
+    if name == "mvsep-token":  # no token on the command line: it would end up in transcripts and process lists
         p.add_argument("--ask", action="store_true", help="open a small window where the user pastes the token")
         p.add_argument("--prompt", action="store_true", help="ask for the token in this terminal (hidden input)")
         return
@@ -52,11 +52,14 @@ def add_args(p, name):
     elif name == "video":
         p.add_argument("--draft", help="only bars A-B (a quick check)")
         p.add_argument("--only", choices=["minus", "plus"])
+    elif name == "video-bar":
+        p.add_argument("time", help="time in the video: seconds (83.5) or m:ss (1:23)")
+        p.add_argument("--draft", help="the video is a draft of bars A-B (as given to `amt video --draft`)")
 
 
 def run(args):
     fn = {"new": W.cmd_new, "status": W.cmd_status, "mvsep-token": W.cmd_token, "separate": W.cmd_separate,
           "grid": W.cmd_grid, "chords": W.cmd_chords, "draft": W.cmd_draft, "refs": W.cmd_refs, "kit": W.cmd_kit,
           "import": W.cmd_import, "open": W.cmd_open, "plus": W.cmd_plus, "video": W.cmd_video,
-          "review": W.cmd_review}[args._name]
+          "video-bar": W.cmd_video_bar, "review": W.cmd_review}[args._name]
     return fn(args)

@@ -28,6 +28,7 @@ COMMANDS = {
     "open": ("amt.cmd_song", "open the score in MuseScore"),
     "plus": ("amt.cmd_song", "MuseScore playback of the score over the backing -> plus track"),
     "video": ("amt.cmd_song", "play-along videos (minus + plus) and the printable PDF"),
+    "video-bar": ("amt.cmd_song", "a time in a video -> its bar (video and score bar numbers)"),
     "review": ("amt.cmd_song", "optional bar-by-bar review page in the browser"),
 }
 PASSTHROUGH = {"s2s": "amt.cmd_s2s", "playalong": "amt.playalong.cli", "tool": "amt.kit.commands", "py": "amt.cmd_py"}

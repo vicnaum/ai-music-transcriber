@@ -116,7 +116,7 @@ def _tsu_env():
 
 def tsumugi_notes(wav44, out_mid, model="default", log=None):
     env, td = _tsu_env()
-    ck = MODELS / "tsumugi" / TSU_CKPT[model]
+    ck = tools.require_checkpoint(MODELS / "tsumugi" / TSU_CKPT[model])
     cmd = [sys.executable, "-m", "instrument_agnostic_amt.amt.cli.infer", "--checkpoint", ck,
            "--audio", Path(wav44).resolve(), "--output-midi", Path(out_mid).resolve(), "--device", device()]
     run(cmd, log=log, cwd=td, env=env)
@@ -126,7 +126,7 @@ def tsumugi_notes(wav44, out_mid, model="default", log=None):
 def tsumugi_beats(mid, out_json, log=None):
     """Beat / downbeat / meter / chord / key model run on a MIDI (tsumugi notes of the backing)."""
     env, td = _tsu_env()
-    ck = MODELS / "tsumugi" / "best_beat_chord_key.pth"
+    ck = tools.require_checkpoint(MODELS / "tsumugi" / "best_beat_chord_key.pth")
     cmd = [sys.executable, "-m", "instrument_agnostic_amt.beat_chord.cli.infer", "--checkpoint", ck,
            "--midi_path", Path(mid).resolve(), "--output_path", Path(out_json).resolve(),
            "--disable_beat_mapped_midi", "--device", device()]
@@ -160,13 +160,150 @@ def fluidsynth_render(mid, wav, sr=44100, gain=0.6):
     return wav
 
 
-def lilypond(ly, outdir=None, formats=("pdf",), extra=()):
+def lilypond(ly, outdir=None, formats=("pdf",), extra=(), show_warnings=True):
+    """Compile a LilyPond file (after the Scheme guard). LilyPond's warnings (bar checks!) are printed and
+    returned as r.warnings."""
     ly = Path(ly)
+    check_lilypond_source(ly)
     outdir = Path(outdir or ly.parent)
     outdir.mkdir(parents=True, exist_ok=True)
-    cmd = [tools.require("lilypond"), "-s"] + [f"--formats={f}" for f in formats] + list(extra)
+    cmd = [tools.require("lilypond"), "-dno-point-and-click"] + [f"--formats={f}" for f in formats] + list(extra)
     cmd += ["-o", outdir / ly.stem, ly]
-    return run(cmd)
+    r = run(cmd)
+    r.warnings = lilypond_warnings(r.stderr or "")
+    if show_warnings and r.warnings:
+        print(f"LilyPond warnings in {ly.name} ({len(r.warnings)}):")
+        for w in r.warnings[:40]:
+            print("  " + w)
+        if len(r.warnings) > 40:
+            print(f"  … and {len(r.warnings) - 40} more")
+    return r
+
+
+def lilypond_warnings(log):
+    """'file.ly:12:5: warning: barcheck failed at: 1/4' lines (+ the source line LilyPond quotes after it)."""
+    lines = log.splitlines()
+    out = []
+    for i, ln in enumerate(lines):
+        if "warning:" in ln or "error:" in ln:
+            src = lines[i + 1].strip() if i + 1 < len(lines) else ""
+            w = ln.strip() + (f"   [{src[:80]}]" if src and ":" not in src[:12] else "")
+            if w not in out:  # LilyPond repeats a warning for each output (layout, midi)
+                out.append(w)
+    return out
+
+
+# --- the LilyPond Scheme guard -------------------------------------------------------------------
+# LilyPond runs embedded Scheme (Guile) with the user's rights. The scores come from the user's own AI
+# agent, so this is a guard against accidents and confused agents, not a sandbox: Scheme code that can
+# run programs, touch files, read the environment or load more code is refused before compiling.
+SCHEME_DENY = {
+    "system", "system*", "open-pipe", "open-pipe*", "open-input-pipe", "open-output-pipe", "popen", "close-pipe",
+    "open", "open-file", "open-input-file", "open-output-file", "call-with-input-file", "call-with-output-file",
+    "with-input-from-file", "with-output-to-file", "with-error-to-file", "open-fdes", "delete-file", "rename-file",
+    "copy-file", "link", "symlink", "mkdir", "rmdir", "chdir", "chmod", "chown", "utime", "truncate-file",
+    "opendir", "readdir", "getenv", "setenv", "putenv", "unsetenv", "environ", "primitive-load",
+    "primitive-load-path", "load", "load-from-path", "load-compiled", "include", "include-from-path",
+    "primitive-eval", "eval", "eval-string", "local-eval", "compile", "use-modules", "resolve-module",
+    "resolve-interface", "module-ref", "module-variable", "@", "@@", "define-module", "fork", "primitive-fork",
+    "execl", "execlp", "execle", "spawn", "kill", "exit", "primitive-exit", "dynamic-link", "load-extension",
+    "ly:gulp-file", "ly:gulp-file-utf8", "ly:system", "ly:parser-include-string", "ly:parse-file",
+    "ly:parse-string-expression", "ly:set-option", "ly:add-option", "ly:command-line-options",
+    "ly:outputter-dump-string", "ly:outputter-dump-stencil",
+}
+LY_INCLUDE_OK = {"english.ly", "deutsch.ly", "italiano.ly", "nederlands.ly", "espanol.ly", "francais.ly",
+                 "norsk.ly", "suomi.ly", "svenska.ly", "vlaams.ly", "catalan.ly", "portugues.ly", "articulate.ly",
+                 "predefined-guitar-fretboards.ly"}
+
+
+def _strip_ly_comments(text):
+    """LilyPond text with %{ block %} and % line comments blanked (strings kept; newlines kept)."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':  # a LilyPond string: copy it whole
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif text.startswith("%{", i):
+            j = text.find("%}", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(re_newlines(text[i:j]))
+            i = j
+        elif c == "%":
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            i = j
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def re_newlines(s):
+    return "\n" * s.count("\n")
+
+
+def _scheme_chunks(text):
+    """(start offset, Scheme source) of every #(...), $(...), #'(...), #`(...), #@(...) expression."""
+    import re as _re
+    for m in _re.finditer(r"[#$][@'`,]*\(", text):
+        i = m.end() - 1
+        depth, j, n = 0, i, len(text)
+        while j < n:
+            c = text[j]
+            if c == '"':
+                j += 1
+                while j < n and text[j] != '"':
+                    j += 2 if text[j] == "\\" else 1
+            elif c == ";":
+                k = text.find("\n", j)
+                j = n if k < 0 else k
+                continue
+            elif c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        yield m.start(), text[i:j + 1]
+
+
+def _scheme_symbols(src):
+    import re as _re
+    src = _re.sub(r'"(?:\\.|[^"\\])*"', " ", src)      # strings
+    src = _re.sub(r"#\|.*?\|#", " ", src, flags=_re.S)  # block comments
+    src = _re.sub(r";[^\n]*", " ", src)                 # line comments
+    return _re.findall(r"[^\s()\[\]\"';`,#]+|@@?", src)
+
+
+def check_lilypond_source(ly):
+    """Refuse a LilyPond file whose Scheme could run programs, touch files or load code (see SCHEME_DENY),
+    or that includes other files (except LilyPond's own language files). Raises SystemExit UNSAFE_LY."""
+    ly = Path(ly)
+    text = _strip_ly_comments(ly.read_text(encoding="utf-8", errors="replace"))
+    import re as _re
+
+    def line_of(pos):
+        return text.count("\n", 0, pos) + 1
+    problems = []
+    for pos, chunk in _scheme_chunks(text):
+        bad = sorted({s for s in _scheme_symbols(chunk) if s in SCHEME_DENY})
+        if bad:
+            problems.append(f"line {line_of(pos)}: Scheme uses {', '.join(bad)}")
+    for m in _re.finditer(r"\\include\s*\"([^\"]*)\"", text):
+        name = m.group(1)
+        if name not in LY_INCLUDE_OK or (ly.parent / name).exists():
+            problems.append(f"line {line_of(m.start())}: \\include \"{name}\"")
+    for m in _re.finditer(r"\\include(?!\s*\")", text):
+        problems.append(f"line {line_of(m.start())}: \\include without a plain file name")
+    if problems:
+        raise SystemExit(f"UNSAFE_LY: {ly.name} was not compiled: it contains code that could run programs, touch "
+                         "files or load other files, which a score must not do:\n  " + "\n  ".join(problems[:10])
+                         + "\nRemove it (plain notation, overrides and markup are fine) and try again.")
 
 
 def musicxml2ly(xml, out_ly):

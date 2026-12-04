@@ -23,27 +23,37 @@ Runs on Windows 10/11 (CPU or NVIDIA GPU), macOS and Linux.
 You need **Claude Code** (a Max plan is recommended: the transcription step runs Claude Opus for up to an
 hour) and **Git** (Claude Code reads plugins from GitHub with it).
 
-Windows, in PowerShell:
+Windows, in PowerShell (Start → type "PowerShell" → Enter):
 
     winget install --id Git.Git -e
     winget install --id astral-sh.uv -e
+    irm https://claude.ai/install.ps1 | iex
 
-Then close and reopen the terminal, start `claude`, and type:
+(If `winget` is not found, install "App Installer" from the Microsoft Store first:
+https://learn.microsoft.com/windows/package-manager/winget/.) The last line installs Claude Code
+(official installer; see https://code.claude.com/docs/en/overview for other ways).
 
-    /plugin marketplace add vicnaum/ai-music-transcriber
+Then close and reopen PowerShell and check that it works: `claude --version`. Start `claude`, sign in
+with your Claude account when it asks (once), and type:
+
+    /plugin marketplace add https://github.com/vicnaum/ai-music-transcriber.git
     /plugin install ai-music-transcriber@ai-music-transcriber
     /reload-plugins
 
 (or just tell Claude: "install the ai-music-transcriber plugin from vicnaum's GitHub").
-If adding the marketplace fails with an SSH/permission error, run once in PowerShell
-`setx CLAUDE_CODE_PLUGIN_PREFER_HTTPS 1`, reopen the terminal, and try again.
 
 Then say, for example: "Make notes and play-along videos from C:\Music\song.mp3". On first use Claude
 runs the setup (about 2 GB of downloads: Python packages, ffmpeg, LilyPond, FluidSynth, MuseScore 4,
 the tsumugi models).
 
 For the separation step you need a free account at [mvsep.com](https://mvsep.com) and its API token
-(Claude shows you where to find it). It is stored only on your computer.
+(Claude shows you where to find it; you paste it into a small window, never into the chat). It is stored
+only on your computer. The free plan takes recordings up to 10 minutes / 100 MB. If you already have the
+part and the backing as separate files, or the minus, nothing is uploaded.
+
+What goes where: the recording goes to mvsep.com for the separation (unless you give your own stems or
+minus). The detected notes, chords, reference scores and the score text are read by Claude (Anthropic) as
+part of the conversation. Nothing else is uploaded.
 
 ## What is in the repo
 - `.claude-plugin/marketplace.json` — the marketplace (this repo).
@@ -84,19 +94,28 @@ weights (MIT), torchcrepe (MIT) and the CREPE model, basic-pitch (Apache-2.0), V
 
        winget install --id Git.Git -e
        winget install --id astral-sh.uv -e
+       irm https://claude.ai/install.ps1 | iex
 
-2. Закройте PowerShell, откройте снова, запустите `claude` и напишите ему:
+   Последняя строка устанавливает Claude Code (официальный установщик). Если команда `winget` не
+   найдена, сначала установите «Установщик приложений» (App Installer) из Microsoft Store:
+   https://learn.microsoft.com/windows/package-manager/winget/.
+
+2. Закройте PowerShell, откройте снова и проверьте: `claude --version`. Запустите `claude`, войдите в
+   свой аккаунт Claude (он попросит один раз) и напишите ему:
    «Установи плагин ai-music-transcriber с GitHub vicnaum» — или наберите сами:
 
-       /plugin marketplace add vicnaum/ai-music-transcriber
+       /plugin marketplace add https://github.com/vicnaum/ai-music-transcriber.git
        /plugin install ai-music-transcriber@ai-music-transcriber
        /reload-plugins
 
-   Если при добавлении появляется ошибка про SSH или доступ, выполните один раз в PowerShell
-   `setx CLAUDE_CODE_PLUGIN_PREFER_HTTPS 1`, откройте PowerShell заново и повторите.
-
 3. Для разделения партии нужен бесплатный аккаунт на [mvsep.com](https://mvsep.com). Claude подскажет,
-   где взять ключ (API-токен); он хранится только на вашем компьютере.
+   где взять ключ (API-токен); вы вставляете его в маленькое окно, а не в чат. Он хранится только на
+   вашем компьютере. Бесплатный тариф принимает записи до 10 минут / 100 МБ. Если у вас уже есть партия и
+   аккомпанемент отдельными файлами или минусовка, ничего не загружается.
+
+   Что куда уходит: запись — на mvsep.com для разделения (если вы не дали свои дорожки или минус).
+   Распознанные ноты, аккорды, ноты-образцы и текст партитуры читает Claude (Anthropic) как часть
+   разговора. Больше ничего никуда не загружается.
 
 ### Как пользоваться
 

@@ -78,7 +78,7 @@ def pitch_frames(f0npz, P):
     t, hz, conf = d["t"], d["crepe_f0"], d["crepe_conf"]
     m = np.where((conf > P["conf"]) & (hz > 0), 69 + 12 * np.log2(np.nan_to_num(hz, nan=1.0) / 440), np.nan)
     ok = ~np.isnan(m)
-    tune = float(np.median(((m[ok] + 0.5) % 1) - 0.5))  # tuning offset in semitones
+    tune = float(np.median(((m[ok] + 0.5) % 1) - 0.5)) if ok.any() else 0.0  # tuning offset in semitones
     return t, m - tune, tune
 
 

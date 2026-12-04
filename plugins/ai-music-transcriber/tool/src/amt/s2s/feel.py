@@ -135,6 +135,30 @@ def insert_tempos(src, dst, tempos, grid):
     return placed
 
 
+def tempo_points(grid, anchors, min_gap=0.25):
+    """(score beat, seconds) points the playback must hit: the beat grid at every bar line, refined by
+    the note anchors. A bar line within a bar of an anchor gives way to the anchors (they carry the
+    player's timing); elsewhere (no matches, before the first or after the last match, long gaps) the
+    grid's own tempo, including its tempo changes, is followed."""
+    first = 0 if grid.pickup else 1
+    bar_pts = [(float(grid.bar_start_beat(n)), float(grid.bar_time(n))) for n in range(first, grid.bars + 2)]
+    abeats = sorted(b for b, _ in anchors)
+    import bisect
+
+    def near_anchor(b):
+        i = bisect.bisect_left(abeats, b)
+        return any(0 <= k < len(abeats) and abs(abeats[k] - b) < grid.meter for k in (i - 1, i))
+    cand = sorted([p for p in bar_pts if not near_anchor(p[0])] + [(float(b), float(s)) for b, s in anchors])
+    if cand[0][0] > bar_pts[0][0]:  # the score's first beat always gets the grid's time (the playback starts there)
+        cand.insert(0, bar_pts[0])
+    pts = []
+    for b, s in cand:
+        if pts and (b - pts[-1][0] < min_gap or s <= pts[-1][1]):
+            continue
+        pts.append((b, s))
+    return pts
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("song")
@@ -150,16 +174,17 @@ def main():
     pairs = align(W, [(b, p) for b, p, _ in R])
     shifts = [W[i][0] - R[j][0] for i, j in pairs]
     anchors = [(W[i][0], R[j][2]) for (i, j), sh in zip(pairs, shifts) if abs(sh) < a.max_shift]
-    b1 = grid.bar_start_beat(1)
     if not anchors:
         print("no written notes could be matched to the recording: tempo marks follow the beat grid only")
-    pts = [] if anchors and anchors[0][0] <= b1 else [(b1, grid.bar_time(1))]
-    for b, s in sorted(anchors):
-        if pts and (b - pts[-1][0] < a.min_gap or s <= pts[-1][1]):
-            continue
-        pts.append((b, s))
-    tempos = [(b0, min(220.0, max(40.0, (b1_ - b0) / (s1 - s0) * 60))) for (b0, s0), (b1_, s1) in zip(pts, pts[1:])]
-    tempos.append((pts[-1][0], 60.0 / grid.beat_len(b1)))
+    pts = tempo_points(grid, anchors, a.min_gap)
+    tempos = []
+    for (b0, s0), (b1_, s1) in zip(pts, pts[1:]):
+        bpm = min(220.0, max(40.0, (b1_ - b0) / (s1 - s0) * 60))
+        if not tempos or abs(tempos[-1][1] - bpm) >= 0.01:  # no repeated marks where the tempo stays
+            tempos.append((b0, bpm))
+    last = 60.0 / grid.beat_len(pts[-1][0])
+    if not tempos or abs(tempos[-1][1] - last) >= 0.01:
+        tempos.append((pts[-1][0], last))
     placed = insert_tempos(a.score, a.out, tempos, grid)
     big = sum(1 for s in shifts if abs(s) >= 0.4)
     print(f"written melody notes {len(W)}, recorded {len(R)}, aligned pairs {len(pairs)} "

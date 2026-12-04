@@ -55,12 +55,18 @@ Read `references/workflow.md` for the details of every step (options, what the o
 do when something looks wrong). In short:
 
 0. **Start.** The user gives you the recording (a path, or a file the user dropped in). Ask for the song's title if
-   unclear, and which instrument is the part (if they don't say, ask). Chord spelling: German
-   (H = B natural, B = B-flat; the norm for Russian, German, Scandinavian and Central-European
-   musicians) or standard (B = B natural); infer it from the user's language and ask if unsure. Run
-   `AMT new "<file>" --title "<title>" [--artist "<artist>"] --instrument <instrument> --chord-spelling german|standard`.
+   unclear, and which instrument is the part (if they don't say, ask). Chord spelling (the norm for Russian,
+   German, Scandinavian and Central-European musicians is German; infer it from the user's language and ask
+   if unsure): `german` = H for B natural, B♭ for B-flat; `german_pure` = H for B natural, plain B for
+   B-flat (and Es, Fis, ...); `standard` = B for B natural, B♭ for B-flat. Run
+   `AMT new "<file>" --title "<title>" [--artist "<artist>"] --instrument <instrument> --chord-spelling german|german_pure|standard`.
+   (Run again with another `--chord-spelling` to change it later, then `AMT import "<song>"`.)
    If it prints a NOTE about a low-quality file, ask once whether the user has a better copy (WAV/FLAC).
+   If it prints a NOTE about the 10-minute limit, tell the user before step 1 (see "Without MVSep" in workflow.md).
 1. **Separate** the part from the backing with MVSep (their own free mvsep.com account).
+   - First ask once whether the user already has the part and the backing as separate files, or the minus
+     (the same recording without their part): then nothing is uploaded (`--part/--backing` or `--minus`,
+     see workflow.md). Otherwise say plainly that the recording is uploaded to mvsep.com for the separation.
    - `AMT mvsep-token` checks the saved token. If it prints NO_TOKEN, ask the user to get their key:
      «Нужен ваш ключ MVSep. Откройте сайт mvsep.com, войдите в свой аккаунт и откройте страницу
      https://mvsep.com/ru/full_api — там написан ваш API-ключ (длинная строка). Скопируйте его.
@@ -69,10 +75,11 @@ do when something looks wrong). In short:
      into this chat). Never ask the user to paste the key into the chat. If the window cannot open (NO_WINDOW),
      ask the user to open PowerShell themselves (Start → «PowerShell»), and give the user exactly this line to paste
      there and run: `AMT mvsep-token --prompt` (write it out with the real path), then to paste the key
-     at the prompt and press Enter (nothing is shown while pasting). If the user pastes the key into the chat
-     anyway, save it with `AMT mvsep-token "<key>"` once, and do not repeat it.
-   - MVSep receives the recording (and, in pass 2, the backing with the remainder). Tell the user once that the
-     song is uploaded to mvsep.com for the separation.
+     at the prompt and press Enter (nothing is shown while pasting). The key is never given on the command
+     line. If the user pastes the key into the chat anyway, do not use it and do not repeat it: tell them it is
+     now in the chat history, ask them to make a new key on mvsep.com (the same full_api page) and to
+     enter the new one in the window (`AMT mvsep-token --ask`).
+   - MVSep receives the recording (and, in pass 2, the backing with the remainder).
    - `AMT separate "<song>"` (background; two jobs on MVSep's server: 10–40 minutes, mostly waiting
      in MVSep's queue).
    - Offer: «Можете послушать: stems/part.mp3 — только аккордеон, stems/backing.mp3 — минус.»
@@ -90,8 +97,9 @@ do when something looks wrong). In short:
 4. **Automatic draft:** `AMT draft "<song>"` (background; the longest step on a computer without a
    graphics card: about 4–6 times the song's length; minutes with an NVIDIA GPU).
 5. **References** (optional, strongly improves the result): 3–6 published arrangements of the tune.
-   See `references/references.md` (musescore.com: only highly rated scores, most uploads are poor; the user
-   picks the best by ear; download MusicXML; PDFs are fine too). `AMT refs "<song>" "<file>" ...`.
+   See `references/references.md` (musescore.com with the user's own account: you can find candidates and
+   give the links; only highly rated scores, most uploads are poor; the user picks the best by ear and
+   clicks Download themselves; MusicXML preferred, PDFs are fine too). `AMT refs "<song>" "<file>" ...`.
 6. **Kit:** `AMT kit "<song>" [--trusted "refs/<file>"]` prepares `ai/BRIEF.md` and all inputs.
 7. **AI transcription** (the step that makes the score good). Launch ONE agent for the whole song:
    the plugin's `transcriber` agent (Agent tool, subagent_type `ai-music-transcriber:transcriber`; if
@@ -108,22 +116,35 @@ do when something looks wrong). In short:
    MuseScore must be closed while these run (the tool says MUSESCORE_OPEN otherwise: ask the user to close it).
    If `video` prints VIDEO_BAR_OFFSET 1 (the song starts with an upbeat that has notes), the video's bar
    numbers are one higher than the score's: subtract 1 when the user quotes a bar number from the video.
+   If it prints PLUS_STALE, run `AMT plus "<song>"` and then `video` again.
 9. **Checkpoint 2 — their review:** «Готово. В папке video два видео: …_minus.mp4 (минус с нотами) и
    …_plus.mp4 (то же, но с вашей партией, как её играет MuseScore). Посмотрите плюсовое видео и
    скажите словами, что не так — номер такта (он виден на экране) или время в видео.» The user can also
    look at the score in MuseScore (`AMT open "<song>"`).
-10. **Corrections:** turn their words into precise notes: bar numbers (video time -> bar: see
-    workflow.md), what the user hears vs what is written. Send them **in English** to the same transcriber
-    agent with SendMessage: "The player reviewed the score. Bar 13: ... Fix these in <file>.ly, check
-    with the tools, and update NOTES.md." When it is done: `AMT import`, `AMT plus`, `AMT video` again.
+10. **Corrections:** turn their words into precise notes: bar numbers (a time in the video:
+    `AMT video-bar "<song>" <m:ss> [--draft A-B]` prints the video bar and the score bar), what the user
+    hears vs what is written. Send them **in English** to the same transcriber agent with SendMessage: "The
+    player reviewed the score. Bar 13: ... Fix these in <file>.ly, check with the tools, and update
+    NOTES.md." When it is done: `AMT import "<song>"`, `AMT plus "<song>"`, `AMT video "<song>"` again.
     Repeat until the user is happy.
 11. **Deliver:** tell the user where the files are (`video/` in the song folder; offer to open it:
     `explorer "<folder>"` on Windows) and how to copy the two mp4 files to the tablet.
 
+## What goes where (tell the user once, in plain words, before step 1)
+- **mvsep.com** receives the recording (and the pass-2 remainder) for the separation, under the user's own
+  account. Nothing is uploaded there when the user gives their own stems or minus.
+- **Claude** (and so Anthropic, the model provider) reads, as part of this conversation, what you and the
+  transcriber agent look at: the detected notes, chords, reference scores, the score text and the
+  messages. That is how the transcription works.
+- Nothing else is uploaded anywhere; the recordings, stems, scores and videos stay in the song folder.
+
 ## Rules
 - Do not skip the checkpoints; do not ask about anything else the user cannot judge.
-- Never upload anything except to MVSep (separation) and never share their token or files.
-- Copyrighted recordings and scores stay on their computer.
+- Never upload or send files anywhere except the recording to MVSep (separation); never share their token
+  or files.
+- Copyrighted recordings and scores stay on their computer (apart from what is said above).
+- The LilyPond scores are compiled only after a check that refuses Scheme code that could run programs or
+  touch files (UNSAFE_LY: ask the transcriber to remove that code).
 - If a command fails, read its message: it says what is missing (run `AMT setup`), MUSESCORE_OPEN,
   NO_TOKEN, METER. `references/workflow.md` has a troubleshooting section. Tell the user in plain words what
   happened and what you do next; do not paste error text at the user.

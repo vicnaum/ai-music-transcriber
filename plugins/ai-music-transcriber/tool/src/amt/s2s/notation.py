@@ -100,12 +100,18 @@ def build(meas, cfg, grid, review=False, bars=None, title=None, chords=None):
     inst = cfg.get("instrument", {})
     cls = INSTRUMENTS.get(inst.get("name", "").replace("bayan", "accordion"))
     if cls is not None:
-        p.insert(0, cls())
+        ins = cls()
     else:
         try:
-            p.insert(0, instrument.instrumentFromMidiProgram(int(inst.get("gm_program", 0))))
+            ins = instrument.instrumentFromMidiProgram(int(inst.get("gm_program", 0)))
         except Exception:  # noqa: BLE001
-            p.insert(0, instrument.Piano())
+            ins = instrument.Piano()
+    # the score is written at concert pitch (as it sounds): no transposing-instrument <transpose>
+    # (an alto sax would otherwise play everything a sixth lower), and the song's own GM sound
+    ins.transposition = None
+    if inst.get("gm_program") is not None:
+        ins.midiProgram = int(inst["gm_program"])
+    p.insert(0, ins)
     p.partName = ""
     chains = {1: [], 2: []}
     first = True

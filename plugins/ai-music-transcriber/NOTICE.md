@@ -10,7 +10,8 @@ Nothing below is included in this repository. `amt setup` downloads it from the 
 | torchcrepe + CREPE "full" model | MIT | pitch tracking | PyPI |
 | basic-pitch 0.4.0 (own environment) | Apache-2.0 | second-voice voter | PyPI |
 | PyTorch, torchaudio | BSD-3 | model inference | PyPI / download.pytorch.org |
-| librosa, numpy, scipy, soundfile, music21, pretty_midi, mido, matplotlib, pillow, fonttools, einops, dlchordx, truststore, certifi, requests | ISC/BSD/MIT/LGPL/Apache/MPL (see each) | analysis, notation, rendering | PyPI |
+| librosa, numpy, scipy, soundfile, music21, pretty_midi, mido, pillow, fonttools, einops, dlchordx, truststore, certifi, requests | ISC/BSD/MIT/LGPL/Apache/MPL (see each) | analysis, notation, rendering | PyPI |
+| Matplotlib | Matplotlib License (PSF-based; see matplotlib.org/stable/project/license.html) | spectrogram images for the transcriber | PyPI |
 | FFmpeg 9.1 "essentials" (gyan.dev build) | GPL-3.0 | audio/video conversion, H.264 | gyan.dev |
 | LilyPond 2.26.0 | GPL-3.0 | engraving, the AI transcriber's score format | lilypond.org (GitLab releases) |
 | FluidSynth 2.6.3 | LGPL-2.1 | MIDI rendering | github.com/FluidSynth/fluidsynth |

@@ -6,7 +6,9 @@ Backing = original - part. This two-pass result was judged "perfection" for acco
 no accordion left, the part nothing else). Local models were all clearly worse.
 
 The user's own MVSep API token is stored in the data folder (never in a song folder or the plugin):
-    amt mvsep-token TOKEN        save it      amt mvsep-token       check it
+    amt mvsep-token --ask    the user pastes it into a small window   (--prompt: hidden terminal input)
+    amt mvsep-token          check the saved one
+It is never given on the command line (that would put it into transcripts and process lists).
 Every job is remembered in the song folder (stems/mvsep/passN/job.json), so an interrupted run resumes.
 """
 import json
@@ -32,6 +34,9 @@ MODELS = {
 }
 TOKEN_FILE = SECRETS / "mvsep_token.txt"
 PASS2_GAIN = 0.9
+SOURCE_CONV = 2  # version of the upload conversion (2: audio stream only, no embedded pictures)
+FREE_MAX_SECONDS, FREE_MAX_MB = 600, 100  # MVSep's free plan limits per file (mvsep.com/en/plans)
+POLL_MAX_HOURS = 6
 DOWNLOAD_HOSTS = ("mvsep.com",)
 
 
@@ -120,6 +125,33 @@ def check_token(tok):
     return True, "token OK" + (f" ({', '.join(f'{k}: {v}' for k, v in info.items())})" if info else "")
 
 
+def _premium(tok):
+    """True / False from the account endpoint; None if it cannot be told."""
+    try:
+        j = _requests().get(f"{API}/app/user", params={"api_token": tok}, timeout=30).json()
+        d = j.get("data") if isinstance(j, dict) else None
+        return bool(d.get("premium_enabled")) if isinstance(d, dict) and "premium_enabled" in d else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _check_free_limits(tok, audio: Path):
+    """Before an upload: a free account takes at most FREE_MAX_SECONDS and FREE_MAX_MB per file."""
+    mb = audio.stat().st_size / (1 << 20)
+    try:
+        secs = sf.info(str(audio)).duration
+    except Exception:  # noqa: BLE001
+        secs = 0.0
+    if secs <= FREE_MAX_SECONDS and mb <= FREE_MAX_MB:
+        return
+    if _premium(tok) is not False:  # premium, or the account could not be checked: let MVSep decide
+        return
+    raise SystemExit(f"MVSEP_LIMIT: this upload is {secs / 60:.1f} min and {mb:.0f} MB; MVSep's free plan accepts at "
+                     f"most {FREE_MAX_SECONDS // 60} min and {FREE_MAX_MB} MB per file. Options: a premium MVSep "
+                     "account; stems separated elsewhere (amt separate SONG --part P --backing B); the minus "
+                     "(amt separate SONG --minus FILE); or a shorter recording")
+
+
 def model_for(instrument):
     inst = (instrument or "accordion").lower()
     if inst not in MODELS:
@@ -162,6 +194,7 @@ def run_job(tok, sep_type, audio: Path, out: Path, fmt="2", log=print):
         h = job["hash"]
         log(f"  {out.name}: resuming the job on MVSep")
     else:
+        _check_free_limits(tok, audio)
         log(f"  {out.name}: uploading {audio.name} ({audio.stat().st_size >> 20} MB)")
         try:
             with open(audio, "rb") as f:
@@ -178,15 +211,27 @@ def run_job(tok, sep_type, audio: Path, out: Path, fmt="2", log=print):
         jf.write_text(json.dumps(dict(key, hash=h)), encoding="utf-8")
     last, t0, errors = None, time.time(), 0
     while True:
+        if time.time() - t0 > POLL_MAX_HOURS * 3600:  # the job id stays saved in job.json
+            raise SystemExit(f"MVSep has not finished the job after {POLL_MAX_HOURS} hours; run the same command "
+                             "again later to resume waiting for it")
+        why = None
         try:
-            g = rq.get(f"{API}/separation/get", params={"hash": h}, timeout=60).json()
-            errors = 0
+            r = rq.get(f"{API}/separation/get", params={"hash": h}, timeout=60)
+            g = r.json() if r.status_code < 500 else None
+            if g is None:
+                why = f"HTTP {r.status_code}"
+            elif not isinstance(g, dict) or not isinstance(g.get("status"), str):
+                why = f"an unexpected reply (HTTP {r.status_code})"
         except Exception as e:  # noqa: BLE001
+            why = _http_error(e)
+        if why:  # a network problem or a service error: retry a bounded number of times in a row
             errors += 1
             if errors > 20:
-                raise SystemExit(f"lost the connection to MVSep ({_http_error(e)}); run the same command again to resume")
+                raise SystemExit(f"MVSep keeps failing ({why}); the job is saved: run the same command again "
+                                 "later to resume")
             time.sleep(15)
             continue
+        errors = 0
         st = g.get("status")
         if st != last:
             q = g.get("data", {}).get("queue_count") if isinstance(g.get("data"), dict) else None
@@ -242,12 +287,30 @@ def _read(path, n=None):
 def _lag(a, b, sr, max_ms=200):
     """samples by which b lags a (cross-correlation of the first 60 s, mono)."""
     n = min(len(a), len(b), sr * 60)
+    if n < 2:
+        return 0
     x, y = a[:n].mean(axis=1), b[:n].mean(axis=1)
-    m = int(sr * max_ms / 1000)
+    if np.sqrt(np.mean(x ** 2)) < 1e-6 or np.sqrt(np.mean(y ** 2)) < 1e-6:  # silence: nothing to align
+        return 0
+    m = min(int(sr * max_ms / 1000), n - 1)  # only lags that exist in a clip of n samples
     F = np.fft.rfft(x, 2 * n) * np.conj(np.fft.rfft(y, 2 * n))
-    cc = np.fft.irfft(F)
-    cc = np.concatenate([cc[-m:], cc[:m + 1]])
+    cc = np.fft.irfft(F, 2 * n)
+    cc = np.concatenate([cc[2 * n - m:], cc[:m + 1]])  # lags -m..m
     return int(np.argmax(cc) - m) * -1
+
+
+def _shift(y, lag):
+    """y moved earlier by LAG samples (later if negative), zero-padded: nothing wraps around the ends."""
+    out = np.zeros_like(y)
+    if lag == 0:
+        return y.copy()
+    if abs(lag) >= len(y):
+        return out
+    if lag > 0:
+        out[:-lag] = y[lag:]
+    else:
+        out[-lag:] = y[:lag]
+    return out
 
 
 def separate(source: Path, outdir: Path, instrument="accordion", passes=2, log=print):
@@ -262,21 +325,24 @@ def separate(source: Path, outdir: Path, instrument="accordion", passes=2, log=p
     work.mkdir(parents=True, exist_ok=True)
     src = work / "source.flac"
     srcinfo = work / "source.json"
-    fp = _fingerprint(Path(source))
-    if src.exists() and (not srcinfo.exists() or json.loads(srcinfo.read_text(encoding="utf-8")).get("fp") != fp):
-        src.unlink()  # the recording changed: convert it again (the jobs notice the new upload themselves)
+    want = {"fp": _fingerprint(Path(source)), "conv": SOURCE_CONV}
+    if src.exists() and (not srcinfo.exists() or json.loads(srcinfo.read_text(encoding="utf-8")) != want):
+        # the recording or the conversion changed: convert it again (the jobs notice the new upload themselves)
+        src.unlink()
     if not src.exists():
-        engines.run([engines.tools.require("ffmpeg"), "-v", "error", "-y", "-i", source, "-map_metadata", "-1",
-                     "-ac", "2", "-ar", "44100", "-sample_fmt", "s16", (work / "source.part.flac")])
+        # only the first audio stream: no cover art or other embedded pictures, no tags
+        engines.run([engines.tools.require("ffmpeg"), "-v", "error", "-y", "-i", source, "-map", "0:a:0", "-vn",
+                     "-map_metadata", "-1", "-ac", "2", "-ar", "44100", "-sample_fmt", "s16",
+                     (work / "source.part.flac")])
         (work / "source.part.flac").replace(src)
-        srcinfo.write_text(json.dumps({"fp": fp}), encoding="utf-8")
+        srcinfo.write_text(json.dumps(want), encoding="utf-8")
     orig, sr = _read(src)
     files = run_job(tok, sep_type, src, work / "pass1", log=log)
     p1, _ = _read(_pick(files, stem))
     lag = _lag(orig, p1, sr)
     if lag:
         log(f"  pass 1 output is shifted by {lag} samples: realigned")
-        p1 = np.roll(p1, -lag, axis=0)
+        p1 = _shift(p1, lag)
     p1 = np.pad(p1, ((0, max(0, len(orig) - len(p1))), (0, 0)))[:len(orig)]
     part = p1
     if passes >= 2:
@@ -294,7 +360,7 @@ def separate(source: Path, outdir: Path, instrument="accordion", passes=2, log=p
         p2, _ = _read(_pick(files2, stem))
         lag2 = _lag(rest, p2, sr)
         if lag2:
-            p2 = np.roll(p2, -lag2, axis=0)
+            p2 = _shift(p2, lag2)
         p2 = np.pad(p2, ((0, max(0, len(orig) - len(p2))), (0, 0)))[:len(orig)] / PASS2_GAIN
         r1 = 20 * np.log10(np.sqrt(np.mean(p1 ** 2)) + 1e-12)
         r2 = 20 * np.log10(np.sqrt(np.mean(p2 ** 2)) + 1e-12)
@@ -320,12 +386,12 @@ def subtract_minus(plus: Path, minus: Path, outdir: Path, log=print):
     work.mkdir(parents=True, exist_ok=True)
     pa, ma = work / "plus.wav", work / "minus.wav"
     for src, dst in ((plus, pa), (minus, ma)):
-        engines.run([engines.tools.require("ffmpeg"), "-v", "error", "-y", "-i", src, "-ac", "2", "-ar", "44100",
-                     "-c:a", "pcm_f32le", dst])
+        engines.run([engines.tools.require("ffmpeg"), "-v", "error", "-y", "-i", src, "-map", "0:a:0", "-ac", "2",
+                     "-ar", "44100", "-c:a", "pcm_f32le", dst])
     p, sr = _read(pa)
     m, _ = _read(ma)
     lag = _lag(p, m, sr, max_ms=3000)
-    m = np.roll(np.pad(m, ((0, max(0, len(p) - len(m))), (0, 0)))[:len(p)], -lag, axis=0)
+    m = _shift(np.pad(m, ((0, max(0, len(p) - len(m))), (0, 0)))[:len(p)], lag)
     # level: least squares per half second, then the median over the segments where the part is quietest
     # (there the plus is the minus alone, so the ratio is exact; a global fit is biased by the part)
     seg = sr // 2
