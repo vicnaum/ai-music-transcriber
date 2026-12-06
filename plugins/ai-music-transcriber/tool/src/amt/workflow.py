@@ -1175,6 +1175,31 @@ def cmd_open(a):
 
 
 # --- plus: MuseScore's playback of the feel score over the backing -------------------------------
+def _no_chord_playback(src, vd):
+    """A copy of the score without chord symbols, for the plus render: MuseScore 4 plays chord symbols back
+    as piano chords, and the harmonyPlay style setting doesn't stop it from the command line. The chord
+    symbols stay in score/, the PDFs and the videos."""
+    import zipfile
+    src = Path(src)
+    work = vd / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    out = work / ("plus_source" + src.suffix.lower())
+    if src.suffix.lower() == ".mscz":
+        with zipfile.ZipFile(src) as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename.endswith(".mscx"):
+                    t = data.decode("utf-8")
+                    data = re.sub(r"[ \t]*<Harmony\b.*?</Harmony>[ \t]*\r?\n?", "", t, flags=re.S).encode("utf-8")
+                zout.writestr(item, data)
+    elif src.suffix.lower() in (".musicxml", ".xml"):
+        t = src.read_text(encoding="utf-8")
+        out.write_text(re.sub(r"[ \t]*<harmony\b.*?</harmony>[ \t]*\r?\n?", "", t, flags=re.S), encoding="utf-8")
+    else:
+        return src
+    return out
+
+
 def cmd_plus(a):
     folder = song_path(a.song)
     src = plus_source(folder)
@@ -1192,7 +1217,7 @@ def cmd_plus(a):
     ogg = vd / "musescore_playback.ogg"
     print("MuseScore renders the score's playback…", flush=True)
     # OGG: MuseScore 4.7 on Windows fails to write WAV/FLAC from the command line; MP3 would add encoder delay
-    engines.mscore(["-o", ogg, src], timeout=1800)
+    engines.mscore(["-o", ogg, _no_chord_playback(src, vd)], timeout=1800)
     engines.run([tools.require("ffmpeg"), "-v", "error", "-y", "-i", ogg, "-ar", "44100", wav])
     import sys as _s
     from .s2s import mixplus
