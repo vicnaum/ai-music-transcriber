@@ -382,7 +382,37 @@ def finish_events(mel, graces, harm, grid, P, forced, pos, lag, grids, lag_at):
                 continue
             v2m[-1]["off"] = e["on"]
         v2m.append(e)
-    return ev, [e for e in v2m if e["off"] - e["on"] >= 6], grids, rep
+    # a beat whose grid was set by a laid-out run (triplets) can still hold DP onsets from the other
+    # family (straight 16ths): snap every tick to its beat's grid so all lengths stay notatable
+    v2m = [e for e in v2m if e["off"] - e["on"] >= 6]
+    return snap_to_grids(ev, grids), snap_to_grids(v2m, grids), grids, rep
+
+
+def snap_to_grids(events, grids):
+    def snap(t):
+        if t % TPB == 0:
+            return t
+        g = t // TPB
+        st = TPB // grids[min(g, len(grids) - 1)]
+        return g * TPB + min(TPB, int(round((t - g * TPB) / st)) * st)
+    out = []
+    for e in events:
+        e["on"], e["off"] = snap(e["on"]), snap(e["off"])
+        if out and e["on"] < out[-1]["off"]:
+            out[-1]["off"] = e["on"]
+            if out[-1]["off"] <= out[-1]["on"]:
+                out.pop()
+        if e["off"] > e["on"]:
+            out.append(e)
+    return out
+
+
+def dur_tok(x, y, bar_start):
+    tok = DUR_TOK.get(y - x)
+    if tok is None:
+        raise ValueError(f"cannot notate a length of {y - x} ticks at tick {x} (bar starting at tick {bar_start}); "
+                         f"please report this with the song's draft log")
+    return tok
 
 
 def voice_tokens(events, lo, hi, grids, bar_start, beats):
@@ -393,17 +423,17 @@ def voice_tokens(events, lo, hi, grids, bar_start, beats):
             continue
         a, b = max(on, lo), min(off, hi)
         if a > t:
-            toks += [f"{DUR_TOK[y - x]}:r" for x, y in split(t, a, grids, bar_start, beats)]
+            toks += [f"{dur_tok(x, y, bar_start)}:r" for x, y in split(t, a, grids, bar_start, beats)]
         if on >= lo:
             toks += [f"g:{pname(g)}" for g in e["gr"]]
         pieces = split(a, b, grids, bar_start, beats)
         what = "+".join(pname(p) for p in sorted(e["ps"]))
         for k, (x, y) in enumerate(pieces):
             tie = "~" if (k < len(pieces) - 1 or b < off or (e.get("tie") and b == off)) else ""
-            toks.append(f"{DUR_TOK[y - x]}:{what}{tie}{e['flag'] if k == 0 and on >= lo else ''}")
+            toks.append(f"{dur_tok(x, y, bar_start)}:{what}{tie}{e['flag'] if k == 0 and on >= lo else ''}")
         t = b
     if t < hi:
-        toks += [f"{DUR_TOK[y - x]}:r" for x, y in split(t, hi, grids, bar_start, beats)]
+        toks += [f"{dur_tok(x, y, bar_start)}:r" for x, y in split(t, hi, grids, bar_start, beats)]
     return toks
 
 
